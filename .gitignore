@@ -6,3 +6,6 @@ build*/
 *.usdb
 bench-mft.log
 /build-ucrt-deploy.log
+
+# Prompt logs and dev notes stay local (like vrecord)
+logs/
