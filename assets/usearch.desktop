@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=USearch
+GenericName=File Search
+Comment=Instant file name search
+Exec=usearch %U
+Icon=usearch
+Terminal=false
+Categories=Utility;FileTools;Qt;
+Keywords=search;find;files;everything;

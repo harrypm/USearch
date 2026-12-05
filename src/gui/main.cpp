@@ -9,6 +9,7 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QIcon>
 
 int main(int argc, char **argv)
 {
@@ -16,6 +17,11 @@ int main(int argc, char **argv)
     QApplication::setOrganizationName(QStringLiteral("USearch"));
     QApplication::setApplicationName(QStringLiteral("USearch"));
     QApplication::setApplicationVersion(QStringLiteral(USEARCH_VERSION));
+    QApplication::setDesktopFileName(QStringLiteral("usearch")); // Wayland/Linux matches usearch.desktop
+    QIcon icon;
+    for (int size : {16, 24, 32, 48, 64, 128, 256, 512})
+        icon.addFile(QStringLiteral(":/icons/usearch-%1.png").arg(size), QSize(size, size));
+    QApplication::setWindowIcon(icon);
 
     QCommandLineParser p;
     p.setApplicationDescription(QStringLiteral("USearch - Universal Search"));

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- USearch app icon: a magnifier with a lightning bolt (instant search). GPL-2.0-or-later. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e3a8a"/>
+      <stop offset="1" stop-color="#0891b2"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fde047"/>
+      <stop offset="1" stop-color="#f59e0b"/>
+    </linearGradient>
+    <radialGradient id="lens" cx="0.4" cy="0.35" r="0.75">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.04"/>
+    </radialGradient>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="url(#bg)"/>
+  <!-- handle -->
+  <line x1="640" y1="640" x2="840" y2="840" stroke="#0f172a" stroke-opacity="0.35" stroke-width="128" stroke-linecap="round" transform="translate(10,14)"/>
+  <line x1="640" y1="640" x2="840" y2="840" stroke="#ffffff" stroke-width="120" stroke-linecap="round"/>
+  <!-- lens -->
+  <circle cx="440" cy="440" r="250" fill="url(#lens)"/>
+  <circle cx="440" cy="440" r="250" fill="none" stroke="#ffffff" stroke-width="76"/>
+  <!-- bolt -->
+  <polygon points="485,245 330,470 425,470 385,640 560,395 460,395 525,245"
+           fill="url(#bolt)" stroke="#78350f" stroke-opacity="0.35" stroke-width="10" stroke-linejoin="round"/>
+</svg>

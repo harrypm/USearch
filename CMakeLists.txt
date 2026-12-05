@@ -51,7 +51,16 @@ else()
   target_compile_options(usearch_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 
+if(WIN32)
+  enable_language(RC)
+  set(USEARCH_PLATFORM_ICON assets/usearch.rc)
+elseif(APPLE)
+  set(USEARCH_PLATFORM_ICON assets/icons/usearch.icns)
+  set_source_files_properties(assets/icons/usearch.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+endif()
+
 add_executable(usearch WIN32 MACOSX_BUNDLE
+  ${USEARCH_PLATFORM_ICON}
   src/gui/main.cpp
   src/gui/mainwindow.cpp
   src/gui/resultmodel.cpp
@@ -60,12 +69,17 @@ add_executable(usearch WIN32 MACOSX_BUNDLE
   src/gui/elevate.cpp
 )
 target_link_libraries(usearch PRIVATE usearch_core Qt6::Widgets)
+qt_add_resources(usearch "usearch_icons" PREFIX "/" BASE assets FILES
+  assets/icons/usearch-16.png assets/icons/usearch-24.png assets/icons/usearch-32.png
+  assets/icons/usearch-48.png assets/icons/usearch-64.png assets/icons/usearch-128.png
+  assets/icons/usearch-256.png assets/icons/usearch-512.png)
 if(WIN32)
   target_link_libraries(usearch PRIVATE dwmapi shell32)
 endif()
 set_target_properties(usearch PROPERTIES
   MACOSX_BUNDLE_BUNDLE_NAME USearch
   MACOSX_BUNDLE_GUI_IDENTIFIER org.usearch.USearch
+  MACOSX_BUNDLE_ICON_FILE usearch.icns
   MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
   MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
 
@@ -76,6 +90,14 @@ include(GNUInstallDirs)
 install(TARGETS usearch usearch-cli
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
   BUNDLE DESTINATION .)
+if(UNIX AND NOT APPLE)
+  install(FILES assets/usearch.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+  foreach(size 16 24 32 48 64 128 256 512)
+    install(FILES assets/icons/usearch-${size}.png
+      DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps RENAME usearch.png)
+  endforeach()
+  install(FILES assets/usearch.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+endif()
 
 if(USEARCH_BUILD_TESTS)
   enable_testing()
