@@ -60,8 +60,28 @@ static QWidget *keyFileRow(QLineEdit *edit, bool allowCreate, QWidget *parent)
     return w;
 }
 
-SetPasswordDialog::SetPasswordDialog(const QString &keyFile, QWidget *parent)
+QString kdfStrengthLabel(KdfStrength s)
+{
+    switch (s) {
+    case KdfStrength::Fast:
+        return QObject::tr("Fast");
+    case KdfStrength::Strong:
+        return QObject::tr("Strong");
+    case KdfStrength::Standard:
+        break;
+    }
+    return QObject::tr("Standard");
+}
+
+QString kdfStrengthHint(KdfStrength s)
+{
+    const KdfParams k = kdfPreset(s);
+    return QObject::tr("Argon2id, %1 MiB memory, %2 passes").arg(k.memKiB / 1024).arg(k.passes);
+}
+
+SetPasswordDialog::SetPasswordDialog(const QString &keyFile, KdfStrength strength, QWidget *parent)
     : QDialog(parent)
+    , m_strength(strength)
 {
     setWindowTitle(tr("Master password"));
     auto *v = new QVBoxLayout(this);
@@ -71,6 +91,11 @@ SetPasswordDialog::SetPasswordDialog(const QString &keyFile, QWidget *parent)
                              this);
     intro->setWordWrap(true);
     v->addWidget(intro);
+    auto *strengthNote = new QLabel(tr("Strength: %1 (%2). Change it in Settings → Privacy & security.")
+                                        .arg(kdfStrengthLabel(strength), kdfStrengthHint(strength)),
+                                    this);
+    strengthNote->setWordWrap(true);
+    v->addWidget(strengthNote);
     auto *form = new QFormLayout;
     m_pw = new QLineEdit(this);
     m_pw->setEchoMode(QLineEdit::Password);
@@ -115,7 +140,7 @@ void SetPasswordDialog::accept()
     QApplication::setOverrideCursor(Qt::WaitCursor);
     QApplication::processEvents();
     QByteArray pw = m_pw->text().toUtf8();
-    m_key = deriveNewMasterKey(pw, kf);
+    m_key = deriveNewMasterKey(pw, kf, kdfPreset(m_strength));
     wipe(pw);
     wipe(kf);
     m_pw->clear();

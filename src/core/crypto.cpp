@@ -112,6 +112,29 @@ bool isEncryptedIndexFile(const QString &path)
     return head.size() == 8 && std::memcmp(head.constData(), kMagic, 8) == 0;
 }
 
+KdfParams kdfPreset(KdfStrength s)
+{
+    switch (s) {
+    case KdfStrength::Fast:
+        return KdfParams{32 * 1024, 3, 1};
+    case KdfStrength::Strong:
+        return KdfParams{512 * 1024, 6, 1};
+    case KdfStrength::Standard:
+        break;
+    }
+    return KdfParams{};
+}
+
+KdfStrength kdfStrengthOf(const KdfParams &k)
+{
+    for (KdfStrength s : {KdfStrength::Fast, KdfStrength::Standard, KdfStrength::Strong}) {
+        const KdfParams p = kdfPreset(s);
+        if (p.memKiB == k.memKiB && p.passes == k.passes && p.lanes == k.lanes)
+            return s;
+    }
+    return KdfStrength::Standard;
+}
+
 MasterKeyPtr deriveNewMasterKey(const QByteArray &password, const QByteArray &keyFile, const KdfParams &kdf)
 {
     uint8_t salt[16];

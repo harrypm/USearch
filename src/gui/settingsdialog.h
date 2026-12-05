@@ -7,6 +7,7 @@
 #include <QDialog>
 
 class QCheckBox;
+class QComboBox;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
@@ -31,6 +32,7 @@ private:
     QSpinBox *m_rescan;
     QCheckBox *m_forget;
     QCheckBox *m_encrypt;
+    QComboBox *m_strength;
     QPushButton *m_changePw;
     us::PrivacyConfig m_privacy;
     bool m_changePasswordRequested = false;

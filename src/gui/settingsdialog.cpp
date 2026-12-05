@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "settingsdialog.h"
 
+#include "securitydialogs.h"
+
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
@@ -102,15 +105,26 @@ SettingsDialog::SettingsDialog(const IndexConfig &c, const PrivacyConfig &p, con
     m_encrypt = new QCheckBox(tr("Encrypt the saved index with a master password (KeePass-style)"), priv);
     m_encrypt->setToolTip(tr("Argon2id key derivation + XChaCha20-Poly1305. You are asked to unlock it at startup."));
     m_encrypt->setChecked(p.encrypt);
+    m_strength = new QComboBox(priv);
+    for (KdfStrength st : {KdfStrength::Fast, KdfStrength::Standard, KdfStrength::Strong}) {
+        m_strength->addItem(kdfStrengthLabel(st), int(st));
+        m_strength->setItemData(m_strength->count() - 1, kdfStrengthHint(st), Qt::ToolTipRole);
+    }
+    m_strength->setCurrentIndex(m_strength->findData(p.kdfStrength));
+    m_strength->setToolTip(tr("How hard the master password is to guess by brute force. Stronger settings "
+                              "use more memory and make unlocking slower. Changing it asks for the password again."));
     m_changePw = new QPushButton(tr("Change master password…"), priv);
     auto *pwRow = new QHBoxLayout;
     pwRow->addWidget(m_encrypt, 1);
+    pwRow->addWidget(new QLabel(tr("Strength:"), priv));
+    pwRow->addWidget(m_strength);
     pwRow->addWidget(m_changePw);
     pv->addWidget(m_forget);
     pv->addLayout(pwRow);
     auto syncPrivacy = [this] {
         m_encrypt->setEnabled(!m_forget->isChecked());
         m_changePw->setEnabled(!m_forget->isChecked() && m_encrypt->isChecked());
+        m_strength->setEnabled(!m_forget->isChecked() && m_encrypt->isChecked());
     };
     connect(m_forget, &QCheckBox::toggled, this, syncPrivacy);
     connect(m_encrypt, &QCheckBox::toggled, this, syncPrivacy);
@@ -153,5 +167,6 @@ PrivacyConfig SettingsDialog::privacy() const
     PrivacyConfig p = m_privacy;
     p.forgetOnRestart = m_forget->isChecked();
     p.encrypt = m_encrypt->isChecked() && !p.forgetOnRestart;
+    p.kdfStrength = m_strength->currentData().toInt();
     return p;
 }

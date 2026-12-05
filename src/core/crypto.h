@@ -25,6 +25,13 @@ struct KdfParams {
     uint32_t lanes = 1;
 };
 
+// Key stretching presets: more memory and passes make each password guess cost
+// more, and make unlocking take longer. Standard is the default.
+enum class KdfStrength { Fast = 0, Standard = 1, Strong = 2 };
+KdfParams kdfPreset(KdfStrength s);
+// The preset matching these settings, or Standard if none does exactly.
+KdfStrength kdfStrengthOf(const KdfParams &k);
+
 class MasterKey {
 public:
     ~MasterKey();

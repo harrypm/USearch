@@ -35,6 +35,7 @@ struct PrivacyConfig {
     bool forgetOnRestart = false; // never save; delete any saved index at start and exit
     bool encrypt = false;         // KeePass-style encrypted index file
     QString keyFile;              // optional key file remembered for the unlock prompt
+    int kdfStrength = 1;          // us::KdfStrength used for the next master key: 0 fast, 1 standard, 2 strong
     static PrivacyConfig load();
     void save() const;
 };

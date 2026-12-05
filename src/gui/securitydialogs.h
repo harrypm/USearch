@@ -13,7 +13,8 @@ class QLineEdit;
 class SetPasswordDialog : public QDialog {
     Q_OBJECT
 public:
-    SetPasswordDialog(const QString &keyFile, QWidget *parent = nullptr);
+    SetPasswordDialog(const QString &keyFile, us::KdfStrength strength = us::KdfStrength::Standard,
+                      QWidget *parent = nullptr);
     // Valid after accept(): the derived key (fresh salt) and the key file path.
     us::MasterKeyPtr key() const { return m_key; }
     QString keyFile() const;
@@ -24,8 +25,13 @@ private:
     QLineEdit *m_pw2;
     QLineEdit *m_keyFile;
     QLabel *m_error;
+    us::KdfStrength m_strength;
     us::MasterKeyPtr m_key;
 };
+
+// Short name and unlock-time hint for a strength preset (for menus and dialogs).
+QString kdfStrengthLabel(us::KdfStrength s);
+QString kdfStrengthHint(us::KdfStrength s);
 
 // Unlocks an existing encrypted index.
 class UnlockDialog : public QDialog {

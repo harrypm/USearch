@@ -75,7 +75,7 @@ int main(int argc, char **argv)
         } else {
             // Encryption is on but there is no encrypted file yet (first run, or it was
             // forgotten): choose the password the new file will use.
-            SetPasswordDialog d(privacy.keyFile);
+            SetPasswordDialog d(privacy.keyFile, us::KdfStrength(privacy.kdfStrength));
             d.setWindowTitle(QObject::tr("Master password for the new encrypted index"));
             if (d.exec() == QDialog::Accepted) {
                 privacy.keyFile = d.keyFile();

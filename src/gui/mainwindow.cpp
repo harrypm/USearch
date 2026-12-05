@@ -425,10 +425,18 @@ void MainWindow::applyPrivacy(const PrivacyConfig &oldP, PrivacyConfig p, bool c
         m_manager->setMasterKey(nullptr);
         p.encrypt = false;
     } else if (p.encrypt) {
-        const bool needKey = !oldP.encrypt || oldP.forgetOnRestart || changePassword || !m_manager->masterKey();
+        // A new strength needs a new key, and the key comes from the password.
+        const bool strengthChanged = m_manager->masterKey()
+            && kdfStrengthOf(m_manager->masterKey()->kdf) != KdfStrength(p.kdfStrength);
+        const bool needKey = !oldP.encrypt || oldP.forgetOnRestart || changePassword || strengthChanged
+            || !m_manager->masterKey();
         if (needKey) {
-            SetPasswordDialog pd(p.keyFile, this);
+            SetPasswordDialog pd(p.keyFile, KdfStrength(p.kdfStrength), this);
+            if (strengthChanged && !changePassword)
+                pd.setWindowTitle(tr("Re-enter the master password for the new strength"));
             if (pd.exec() != QDialog::Accepted || !pd.key()) {
+                if (m_manager->masterKey())
+                    p.kdfStrength = int(kdfStrengthOf(m_manager->masterKey()->kdf)); // unchanged
                 p.encrypt = oldP.encrypt && !oldP.forgetOnRestart && m_manager->masterKey();
                 if (!p.encrypt)
                     m_manager->setPersistence(IndexManager::Persistence::Plain);

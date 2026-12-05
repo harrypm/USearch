@@ -6,9 +6,14 @@
 #include "core/indexmanager.h"
 #include "gui/mainwindow.h"
 #include "gui/resultmodel.h"
+#include "gui/securitydialogs.h"
+#include "gui/settingsdialog.h"
 #include "gui/theme.h"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QPushButton>
 #include <QLineEdit>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -66,6 +71,41 @@ private Q_SLOTS:
         QTest::keyClicks(w.searchEdit(), QStringLiteral("nothing_matches_this"));
         QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 0, 5000);
         w.close();
+    }
+
+    // Settings > Privacy & security: the strength dropdown sits next to
+    // "Change master password…", follows the encrypt checkbox and is returned by privacy().
+    void strengthControl()
+    {
+        IndexConfig c;
+        c.roots = {QDir::tempPath()};
+        PrivacyConfig p;
+        p.encrypt = true;
+        p.kdfStrength = int(KdfStrength::Strong);
+        SettingsDialog d(c, p, QString());
+        QComboBox *box = d.findChild<QComboBox *>();
+        QVERIFY(box);
+        QCOMPARE(box->count(), 3);
+        QCOMPARE(box->currentText(), kdfStrengthLabel(KdfStrength::Strong));
+        QVERIFY(box->isEnabled());
+        QPushButton *change = nullptr;
+        for (QPushButton *b : d.findChildren<QPushButton *>())
+            if (b->text().startsWith(QStringLiteral("Change master password")))
+                change = b;
+        QVERIFY(change);
+        QCOMPARE(box->parentWidget(), change->parentWidget()); // same row in the privacy group
+        box->setCurrentIndex(box->findData(int(KdfStrength::Fast)));
+        QCOMPARE(d.privacy().kdfStrength, int(KdfStrength::Fast));
+        QCheckBox *encrypt = nullptr;
+        for (QCheckBox *cb : d.findChildren<QCheckBox *>())
+            if (cb->text().startsWith(QStringLiteral("Encrypt")))
+                encrypt = cb;
+        QVERIFY(encrypt);
+        encrypt->setChecked(false);
+        QVERIFY(!box->isEnabled());
+        encrypt->setChecked(true);
+        QVERIFY(box->isEnabled());
+        QVERIFY(kdfStrengthHint(KdfStrength::Strong).contains(QStringLiteral("512 MiB")));
     }
 
     void themes()

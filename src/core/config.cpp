@@ -116,6 +116,7 @@ PrivacyConfig PrivacyConfig::load()
     p.forgetOnRestart = s.value(QStringLiteral("privacy/forgetOnRestart"), false).toBool();
     p.encrypt = s.value(QStringLiteral("privacy/encrypt"), false).toBool();
     p.keyFile = s.value(QStringLiteral("privacy/keyFile")).toString();
+    p.kdfStrength = qBound(0, s.value(QStringLiteral("privacy/kdfStrength"), 1).toInt(), 2);
     return p;
 }
 
@@ -125,6 +126,7 @@ void PrivacyConfig::save() const
     s.setValue(QStringLiteral("privacy/forgetOnRestart"), forgetOnRestart);
     s.setValue(QStringLiteral("privacy/encrypt"), encrypt);
     s.setValue(QStringLiteral("privacy/keyFile"), keyFile);
+    s.setValue(QStringLiteral("privacy/kdfStrength"), kdfStrength);
 }
 
 QString defaultDatabasePath()

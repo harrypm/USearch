@@ -51,6 +51,40 @@ private Q_SLOTS:
         QCOMPARE(k->kdf.memKiB, 128u * 1024);
     }
 
+    // Strength presets: the settings are stored in the file, so unlocking never
+    // needs to know which preset was used.
+    void strengthPresets()
+    {
+        QCOMPARE(kdfPreset(KdfStrength::Standard).memKiB, 128u * 1024);
+        QCOMPARE(kdfPreset(KdfStrength::Fast).memKiB, 32u * 1024);
+        QCOMPARE(kdfPreset(KdfStrength::Strong).memKiB, 512u * 1024);
+        QVERIFY(kdfPreset(KdfStrength::Fast).passes < kdfPreset(KdfStrength::Standard).passes);
+        QVERIFY(kdfPreset(KdfStrength::Strong).passes > kdfPreset(KdfStrength::Standard).passes);
+        for (KdfStrength st : {KdfStrength::Fast, KdfStrength::Standard, KdfStrength::Strong})
+            QCOMPARE(kdfStrengthOf(kdfPreset(st)), st);
+        QCOMPARE(kdfStrengthOf(kFast), KdfStrength::Standard); // not a preset
+
+        QTemporaryDir tmp;
+        for (KdfStrength st : {KdfStrength::Fast, KdfStrength::Strong}) {
+            const QString file = tmp.path() + QStringLiteral("/s%1.usdb").arg(int(st));
+            QElapsedTimer t;
+            t.start();
+            auto key = deriveNewMasterKey("pw", {}, kdfPreset(st));
+            qInfo("Argon2id %u MiB x %u passes: %lld ms", key->kdf.memKiB / 1024, key->kdf.passes, t.elapsed());
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(encryptBlob(QByteArray("strength"), *key));
+            f.close();
+            QString err;
+            auto again = deriveMasterKey("pw", {}, file, &err); // settings read from the header
+            QVERIFY2(again, qPrintable(err));
+            QCOMPARE(kdfStrengthOf(again->kdf), st);
+            QVERIFY(verifyMasterKey(file, *again));
+            auto wrong = deriveMasterKey("Pw", {}, file, &err);
+            QVERIFY(wrong && !verifyMasterKey(file, *wrong));
+        }
+    }
+
     void roundTripAndTamper()
     {
         auto key = deriveNewMasterKey("pw", {}, kFast);
