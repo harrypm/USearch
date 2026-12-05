@@ -197,34 +197,38 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # Page layout as MISRC-GUI: docs/release-notes/<tag>.md (# Highlights),
+        # ## Downloads table, > [!NOTE], then GitHub's generated What's Changed.
+        # Hard rule: a release that already exists keeps its title and notes
+        # (they may have been edited by hand); a re-run only uploads files.
         run: |
-          NOTES="docs/release-notes/${GITHUB_REF_NAME}.md"
-          python3 - "$NOTES" dist > body.json <<'PY'
-          import json, os, sys
-          notes_path, dist = sys.argv[1], sys.argv[2]
-          notes = open(notes_path, encoding="utf-8").read().strip() if os.path.exists(notes_path) else ""
-          files = sorted(f for f in os.listdir(dist) if f != "SHA256SUMS.txt")
-          def pick(word):
-              return [f for f in files if word in f]
-          rows = [("Windows (installer)", pick("_setup.exe")), ("Windows (portable)", pick("_portable.zip")),
-                  ("Linux (.deb)", pick(".deb")), ("Linux (AppImage)", pick(".AppImage")),
-                  ("macOS", pick(".app.zip"))]
-          table = "## Downloads\n\n| Platform | Files |\n|---|---|\n" + "\n".join(
-              f"| {name} | " + "<br>".join(f"`{f}`" for f in fs) + " |" for name, fs in rows if fs)
-          table += "\n\nCheck a download against `SHA256SUMS.txt`. macOS builds are unsigned: the first time, right-click USearch.app → Open."
-          tag = os.environ["GITHUB_REF_NAME"]
-          print(json.dumps({"tag_name": tag, "name": f"USearch {tag}", "body": (notes + "\n\n" + table).strip()}))
-          PY
+          TAG="$GITHUB_REF_NAME"
+          python3 tools/release_body.py "docs/release-notes/$TAG.md" dist "$TAG" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" > body.md
+          cat body.md
           if [ "$GITHUB_SERVER_URL" = "https://github.com" ]; then
-            python3 -c 'import json; print(json.load(open("body.json"))["body"])' > body.md
-            gh release create "$GITHUB_REF_NAME" dist/* --title "USearch $GITHUB_REF_NAME" --notes-file body.md
+            if gh release view "$TAG" > /dev/null 2>&1; then
+              echo "Release $TAG exists: uploading files only, notes left as they are."
+              gh release upload "$TAG" dist/* --clobber
+            else
+              gh release create "$TAG" dist/* --title "USearch $TAG" --notes-file body.md --generate-notes
+            fi
             exit 0
           fi
           API="${GITHUB_SERVER_URL}/api/v1/repos/${GITHUB_REPOSITORY}"
-          id=$(curl -fsS -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
-                 -d @body.json "$API/releases" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+          AUTH="Authorization: token $TOKEN"
+          if curl -fsS -H "$AUTH" "$API/releases/tags/$TAG" > existing.json 2>/dev/null; then
+            echo "Release $TAG exists: uploading missing files only, notes left as they are."
+          else
+            python3 -c 'import json,sys; print(json.dumps({"tag_name": sys.argv[1], "name": "USearch " + sys.argv[1], "body": open("body.md", encoding="utf-8").read()}))' \
+              "$TAG" > body.json
+            curl -fsS -H "$AUTH" -H "Content-Type: application/json" -d @body.json "$API/releases" > existing.json
+          fi
+          id=$(python3 -c 'import json; print(json.load(open("existing.json"))["id"])')
+          have=$(python3 -c 'import json; print(" ".join(a["name"] for a in json.load(open("existing.json")).get("assets") or []))')
           for f in dist/*; do
-            curl -fsS -H "Authorization: token $TOKEN" -F "attachment=@$f" \
-              "$API/releases/$id/assets?name=$(basename "$f")" > /dev/null
-            echo "uploaded $(basename "$f")"
+            n=$(basename "$f")
+            case " $have " in *" $n "*) echo "kept $n"; continue ;; esac
+            curl -fsS -H "$AUTH" -F "attachment=@$f" "$API/releases/$id/assets?name=$n" > /dev/null
+            echo "uploaded $n"
           done
