@@ -1,0 +1,371 @@
+// USearch - Universal Search
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "mainwindow.h"
+
+#include "resultmodel.h"
+#include "settingsdialog.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QClipboard>
+#include <QCloseEvent>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFileInfo>
+#include <QHeaderView>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QLocale>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QProcess>
+#include <QScrollBar>
+#include <QSettings>
+#include <QStatusBar>
+#include <QTableView>
+#include <QUrl>
+#include <QVBoxLayout>
+
+using namespace us;
+
+MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
+    : QMainWindow(parent)
+    , m_manager(manager)
+{
+    setWindowTitle(tr("USearch"));
+    m_search = new SearchController(manager, this);
+    m_model = new ResultModel(this);
+
+    auto *central = new QWidget(this);
+    auto *v = new QVBoxLayout(central);
+    v->setContentsMargins(4, 4, 4, 0);
+    v->setSpacing(4);
+    m_edit = new QLineEdit(central);
+    m_edit->setPlaceholderText(tr("Search  (e.g.  *.mkv size:>1gb   or   report ext:pdf dm:thisyear)"));
+    m_edit->setClearButtonEnabled(true);
+    m_edit->installEventFilter(this);
+    v->addWidget(m_edit);
+
+    m_view = new QTableView(central);
+    m_view->setModel(m_model);
+    m_view->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_view->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_view->setShowGrid(false);
+    m_view->setWordWrap(false);
+    m_view->setSortingEnabled(true);
+    m_view->setDragEnabled(true);
+    m_view->setDragDropMode(QAbstractItemView::DragOnly);
+    m_view->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_view->verticalHeader()->hide();
+    m_view->verticalHeader()->setDefaultSectionSize(fontMetrics().height() + 6);
+    m_view->horizontalHeader()->setSortIndicator(ResultModel::NameCol, Qt::AscendingOrder);
+    m_view->horizontalHeader()->setStretchLastSection(false);
+    m_view->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    m_view->setColumnWidth(ResultModel::NameCol, 300);
+    m_view->setColumnWidth(ResultModel::PathCol, 420);
+    m_view->setColumnWidth(ResultModel::SizeCol, 100);
+    m_view->setColumnWidth(ResultModel::ModifiedCol, 150);
+    m_view->installEventFilter(this);
+    v->addWidget(m_view, 1);
+    setCentralWidget(central);
+
+    m_countLabel = new QLabel(this);
+    m_indexLabel = new QLabel(this);
+    statusBar()->addWidget(m_countLabel, 1);
+    statusBar()->addPermanentWidget(m_indexLabel);
+
+    // Menus
+    QMenu *file = menuBar()->addMenu(tr("&File"));
+    QAction *rescan = file->addAction(tr("&Rescan index"), m_manager, &IndexManager::rescan);
+    rescan->setShortcut(QKeySequence(Qt::Key_F5));
+    QAction *settings = file->addAction(tr("&Settings…"), this, &MainWindow::openSettings);
+    settings->setShortcut(QKeySequence::Preferences);
+    file->addSeparator();
+    QAction *quit = file->addAction(tr("&Quit"), this, &QWidget::close);
+    quit->setShortcut(QKeySequence::Quit);
+
+    QMenu *sm = menuBar()->addMenu(tr("&Search"));
+    m_case = sm->addAction(tr("Match &case"));
+    m_case->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_I));
+    m_path = sm->addAction(tr("Match &path"));
+    m_path->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_U));
+    m_regex = sm->addAction(tr("&Regex"));
+    m_regex->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
+    QSettings s;
+    for (QAction *a : {m_case, m_path, m_regex}) {
+        a->setCheckable(true);
+        connect(a, &QAction::toggled, this, &MainWindow::search);
+    }
+    m_case->setChecked(s.value(QStringLiteral("search/case"), false).toBool());
+    m_path->setChecked(s.value(QStringLiteral("search/path"), false).toBool());
+    m_regex->setChecked(s.value(QStringLiteral("search/regex"), false).toBool());
+    sm->addSeparator();
+    QAction *focus = sm->addAction(tr("Focus search box"), this, [this] {
+        m_edit->setFocus();
+        m_edit->selectAll();
+    });
+    focus->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_L), QKeySequence(Qt::CTRL | Qt::Key_F)});
+
+    QMenu *help = menuBar()->addMenu(tr("&Help"));
+    help->addAction(tr("Search &syntax"), this, &MainWindow::showSyntax)->setShortcut(QKeySequence::HelpContents);
+    help->addAction(tr("&About USearch"), this, &MainWindow::showAbout);
+
+    connect(m_edit, &QLineEdit::textChanged, this, &MainWindow::search);
+    connect(m_search, &SearchController::finished, this, &MainWindow::onFinished);
+    connect(m_model, &ResultModel::sortRequested, this, &MainWindow::search);
+    connect(m_manager, &IndexManager::indexChanged, this, &MainWindow::search);
+    connect(m_manager, &IndexManager::statusChanged, m_indexLabel, &QLabel::setText);
+    connect(m_view, &QTableView::doubleClicked, this, [this](const QModelIndex &i) { openRow(i.row()); });
+    connect(m_view, &QTableView::customContextMenuRequested, this, &MainWindow::contextMenu);
+
+    restoreGeometry(s.value(QStringLiteral("window/geometry")).toByteArray());
+    m_view->horizontalHeader()->restoreState(s.value(QStringLiteral("window/header")).toByteArray());
+    const int sortCol = m_view->horizontalHeader()->sortIndicatorSection();
+    m_model->setSort(SortKey(sortCol >= 0 && sortCol < ResultModel::ColumnCount ? sortCol : 0),
+                     m_view->horizontalHeader()->sortIndicatorOrder() == Qt::DescendingOrder);
+    if (!s.contains(QStringLiteral("window/geometry")))
+        resize(1100, 700);
+
+    m_indexLabel->setText(m_manager->statusText());
+    search();
+}
+
+MainWindow::~MainWindow() = default;
+
+void MainWindow::closeEvent(QCloseEvent *e)
+{
+    QSettings s;
+    s.setValue(QStringLiteral("window/geometry"), saveGeometry());
+    s.setValue(QStringLiteral("window/header"), m_view->horizontalHeader()->saveState());
+    s.setValue(QStringLiteral("search/case"), m_case->isChecked());
+    s.setValue(QStringLiteral("search/path"), m_path->isChecked());
+    s.setValue(QStringLiteral("search/regex"), m_regex->isChecked());
+    e->accept();
+}
+
+void MainWindow::search()
+{
+    SearchOptions o;
+    o.matchCase = m_case->isChecked();
+    o.matchPath = m_path->isChecked();
+    o.regex = m_regex->isChecked();
+    m_submittedQuery = m_edit->text() + QChar(0x1f) + QString::number(int(m_model->sortKey()))
+        + QString::number(int(m_model->sortDescending())) + QString::number(o.matchCase)
+        + QString::number(o.matchPath) + QString::number(o.regex);
+    m_lastSubmitted = m_search->submit(m_edit->text(), o, m_model->sortKey(), m_model->sortDescending());
+}
+
+void MainWindow::onFinished(quint64 id, SearchResultPtr result, const QString &error)
+{
+    if (id != m_lastSubmitted)
+        return; // an older search; a newer one is on its way
+    const int scroll = m_view->verticalScrollBar()->value();
+    const int current = m_view->currentIndex().row();
+    // Same query on a new snapshot (files changed): stay where the user was.
+    const bool keepPlace = m_model->result() && m_shownQuery == m_submittedQuery;
+    m_shownQuery = m_submittedQuery;
+    m_model->setResult(result);
+    m_lastFinished = id;
+    if (keepPlace) {
+        if (current >= 0 && current < m_model->rowCount())
+            m_view->setCurrentIndex(m_model->index(current, 0));
+        m_view->verticalScrollBar()->setValue(scroll);
+    }
+    const QLocale loc;
+    QString text = tr("%1 objects").arg(loc.toString(qulonglong(result->ids.size())));
+    if (!result->ids.empty())
+        text += tr("  (%1 files, %2 folders)").arg(loc.toString(qulonglong(result->files)),
+                                                    loc.toString(qulonglong(result->folders)));
+    text += tr("  ·  %1 ms").arg(loc.toString(result->ms, 'f', 1));
+    if (!error.isEmpty())
+        text += QStringLiteral("  ·  ") + error;
+    m_countLabel->setText(text);
+}
+
+QList<int> MainWindow::selectedRows() const
+{
+    QList<int> rows;
+    for (const QModelIndex &i : m_view->selectionModel()->selectedRows())
+        rows << i.row();
+    std::sort(rows.begin(), rows.end());
+    if (rows.isEmpty() && m_view->currentIndex().isValid())
+        rows << m_view->currentIndex().row();
+    return rows;
+}
+
+void MainWindow::openRow(int row)
+{
+    const QString p = m_model->fullPath(row);
+    if (!p.isEmpty())
+        QDesktopServices::openUrl(QUrl::fromLocalFile(p));
+}
+
+void MainWindow::showInFolder(int row)
+{
+    const QString p = m_model->fullPath(row);
+    if (p.isEmpty())
+        return;
+#if defined(_WIN32)
+    QProcess proc;
+    proc.setProgram(QStringLiteral("explorer.exe"));
+    proc.setNativeArguments(QStringLiteral("/select,\"%1\"").arg(QDir::toNativeSeparators(p)));
+    proc.startDetached();
+#elif defined(__APPLE__)
+    QProcess::startDetached(QStringLiteral("open"), {QStringLiteral("-R"), p});
+#else
+    // Most Linux file managers implement org.freedesktop.FileManager1.
+    QProcess dbus;
+    dbus.start(QStringLiteral("dbus-send"),
+               {QStringLiteral("--session"), QStringLiteral("--print-reply"),
+                QStringLiteral("--dest=org.freedesktop.FileManager1"), QStringLiteral("--type=method_call"),
+                QStringLiteral("/org/freedesktop/FileManager1"),
+                QStringLiteral("org.freedesktop.FileManager1.ShowItems"),
+                QStringLiteral("array:string:") + QUrl::fromLocalFile(p).toString(QUrl::FullyEncoded),
+                QStringLiteral("string:")});
+    if (!dbus.waitForFinished(3000) || dbus.exitStatus() != QProcess::NormalExit || dbus.exitCode() != 0)
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(p).absolutePath()));
+#endif
+}
+
+void MainWindow::copyText(const QStringList &lines)
+{
+    QApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
+}
+
+void MainWindow::contextMenu(const QPoint &pos)
+{
+    const QModelIndex at = m_view->indexAt(pos);
+    if (!at.isValid())
+        return;
+    if (!m_view->selectionModel()->isRowSelected(at.row(), QModelIndex()))
+        m_view->setCurrentIndex(at);
+    const QList<int> rows = selectedRows();
+    QMenu menu(this);
+    menu.addAction(tr("&Open"), this, [this, rows] {
+        for (int r : rows)
+            openRow(r);
+    });
+    menu.addAction(tr("Show in &folder"), this, [this, rows] {
+        if (!rows.isEmpty())
+            showInFolder(rows.first());
+    });
+    menu.addSeparator();
+    menu.addAction(tr("Copy full &path"), this, [this, rows] {
+        QStringList l;
+        for (int r : rows)
+            l << m_model->fullPath(r);
+        copyText(l);
+    });
+    menu.addAction(tr("Copy &name"), this, [this, rows] {
+        QStringList l;
+        for (int r : rows)
+            l << m_model->name(r);
+        copyText(l);
+    });
+    menu.addAction(tr("Copy folder pa&th"), this, [this, rows] {
+        QStringList l;
+        for (int r : rows)
+            l << m_model->folderPath(r);
+        copyText(l);
+    });
+    menu.exec(m_view->viewport()->mapToGlobal(pos));
+}
+
+bool MainWindow::eventFilter(QObject *o, QEvent *e)
+{
+    if (e->type() == QEvent::KeyPress) {
+        auto *k = static_cast<QKeyEvent *>(e);
+        if (o == m_edit) {
+            if (k->key() == Qt::Key_Down || k->key() == Qt::Key_PageDown) {
+                m_view->setFocus();
+                if (!m_view->currentIndex().isValid() && m_model->rowCount() > 0)
+                    m_view->setCurrentIndex(m_model->index(0, 0));
+                return true;
+            }
+            if (k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter) {
+                const int row = m_view->currentIndex().isValid() ? m_view->currentIndex().row() : 0;
+                if (m_model->rowCount() > 0)
+                    openRow(row);
+                return true;
+            }
+        } else if (o == m_view) {
+            if (k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter) {
+                if (k->modifiers() & Qt::ControlModifier) {
+                    if (m_view->currentIndex().isValid())
+                        showInFolder(m_view->currentIndex().row());
+                } else {
+                    for (int r : selectedRows())
+                        openRow(r);
+                }
+                return true;
+            }
+            if (k->key() == Qt::Key_Up && m_view->currentIndex().row() <= 0) {
+                m_edit->setFocus();
+                return true;
+            }
+            if (k->matches(QKeySequence::Copy)) {
+                QStringList l;
+                for (int r : selectedRows())
+                    l << m_model->fullPath(r);
+                copyText(l);
+                return true;
+            }
+            // Typing in the list goes to the search box.
+            if (!k->text().isEmpty() && k->text().at(0).isPrint()
+                && !(k->modifiers() & (Qt::ControlModifier | Qt::AltModifier))) {
+                m_edit->setFocus();
+                m_edit->insert(k->text());
+                return true;
+            }
+        }
+    }
+    return QMainWindow::eventFilter(o, e);
+}
+
+void MainWindow::openSettings()
+{
+    QString status = m_manager->scanNotes();
+    const QString w = m_manager->watcherText();
+    if (!w.isEmpty())
+        status += (status.isEmpty() ? QString() : QStringLiteral("\n")) + tr("Live updates: %1").arg(w);
+    SettingsDialog d(m_manager->config(), status, this);
+    if (d.exec() != QDialog::Accepted)
+        return;
+    const IndexConfig c = d.config();
+    c.save();
+    m_manager->setConfig(c);
+}
+
+void MainWindow::showSyntax()
+{
+    QMessageBox::information(this, tr("Search syntax"), tr(
+        "<table cellspacing=4>"
+        "<tr><td><b>foo bar</b></td><td>names containing foo and bar</td></tr>"
+        "<tr><td><b>foo | bar</b>, foo OR bar</td><td>either</td></tr>"
+        "<tr><td><b>!foo</b>, NOT foo</td><td>not containing foo</td></tr>"
+        "<tr><td><b>( … )</b></td><td>grouping</td></tr>"
+        "<tr><td><b>\"a b\"</b></td><td>text with spaces</td></tr>"
+        "<tr><td><b>*.mp4</b>, img_??.jpg</td><td>wildcards (match the whole name)</td></tr>"
+        "<tr><td><b>music/beatles</b></td><td>a separator searches the full path</td></tr>"
+        "<tr><td><b>ext:</b>mp4;mkv</td><td>extensions</td></tr>"
+        "<tr><td><b>file:</b> / <b>folder:</b></td><td>only files / only folders (file:foo works too)</td></tr>"
+        "<tr><td><b>size:</b>&gt;1gb, size:10kb..2mb, size:large</td><td>size (empty tiny small medium large huge gigantic)</td></tr>"
+        "<tr><td><b>dm:</b>today, dm:2024-05, dm:&gt;2024-01-01, dm:2023..2024</td><td>date modified (also yesterday, thisweek, thismonth, thisyear, lastweek, lastmonth, lastyear)</td></tr>"
+        "<tr><td><b>parent:</b>C:\\Users</td><td>direct children of a folder</td></tr>"
+        "<tr><td><b>case:</b> <b>path:</b> <b>regex:</b> <b>exact:</b></td><td>per-term modifiers, e.g. case:README regex:^\\d+\\.txt$</td></tr>"
+        "</table><p>Keys: Enter opens, Ctrl+Enter shows in folder, Ctrl+C copies paths, F5 rescans.</p>"));
+}
+
+void MainWindow::showAbout()
+{
+    QMessageBox::about(this, tr("About USearch"), tr(
+        "<h3>USearch – Universal Search %1</h3>"
+        "<p>Instant file name search for Windows, macOS and Linux.</p>"
+        "<p>The index is rebuilt in the background and swapped in when ready, "
+        "so searching never waits for an update.</p>"
+        "<p>Design based on <a href=\"https://github.com/cboxdoerfer/fsearch\">FSearch</a> "
+        "by Christian Boxdörfer. Licensed under the GNU GPL v2 or later.</p>")
+        .arg(QApplication::applicationVersion()));
+}

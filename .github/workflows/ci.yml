@@ -1,0 +1,116 @@
+name: CI
+
+# Runs on the local Forgejo runners (unraid-docker, rockpro64-arm, macmini-intel,
+# windows-pc) and on GitHub's hosted runners with the same labels.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt 6 and build tools
+        run: |
+          SUDO=""; [ "$(id -u)" != 0 ] && SUDO=sudo
+          $SUDO apt-get update -q
+          $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            cmake ninja-build g++ qt6-base-dev qt6-qpa-plugins libgl1-mesa-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -V
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp build/usearch build/usearch-cli LICENSE README.md dist/
+          tar -C dist -czf usearch-linux-${{ matrix.arch }}.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: usearch-linux-${{ matrix.arch }}
+          path: usearch-linux-${{ matrix.arch }}.tar.gz
+
+  macos:
+    name: macOS x64
+    runs-on: macos-15-intel
+    env:
+      QT_VERSION: 6.8.3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt 6, CMake and Ninja (pip + aqtinstall, no Homebrew needed)
+        run: |
+          TOOLS="${RUNNER_TOOL_CACHE:-$HOME/.cache/usearch-tools}"
+          mkdir -p "$TOOLS"
+          python3 -m venv "$TOOLS/venv"
+          "$TOOLS/venv/bin/pip" install -q --upgrade pip
+          "$TOOLS/venv/bin/pip" install -q cmake ninja aqtinstall
+          if [ ! -d "$TOOLS/qt/$QT_VERSION/macos" ]; then
+            "$TOOLS/venv/bin/aqt" install-qt mac desktop "$QT_VERSION" clang_64 -O "$TOOLS/qt"
+          fi
+          echo "$TOOLS/venv/bin" >> "$GITHUB_PATH"
+          echo "QT_PREFIX=$TOOLS/qt/$QT_VERSION/macos" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_PREFIX"
+          cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -V
+      - name: Package
+        run: |
+          "$QT_PREFIX/bin/macdeployqt" build/usearch.app
+          cp build/usearch-cli build/usearch.app/Contents/MacOS/
+          ditto -c -k --keepParent build/usearch.app usearch-macos-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: usearch-macos-x64
+          path: usearch-macos-x64.zip
+
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      # A private MSYS2 for the job (not the machine's own C:\msys64).
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          cache: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-tools
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -V
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp build/usearch.exe build/usearch-cli.exe LICENSE README.md dist/
+          windeployqt6 --release --no-translations --no-system-d3d-compiler --no-opengl-sw dist/usearch.exe
+          for dll in $(ldd dist/usearch.exe dist/usearch-cli.exe | awk '/ucrt64/ {print $3}' | sort -u); do cp -n "$dll" dist/; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: usearch-windows-x64
+          path: dist

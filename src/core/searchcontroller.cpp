@@ -1,0 +1,74 @@
+// USearch - Universal Search
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "searchcontroller.h"
+
+namespace us {
+
+SearchController::SearchController(IndexManager *manager, QObject *parent)
+    : QObject(parent)
+    , m_manager(manager)
+{
+    qRegisterMetaType<us::SearchResultPtr>("us::SearchResultPtr");
+    m_thread = std::thread([this] { run(); });
+}
+
+SearchController::~SearchController()
+{
+    {
+        std::lock_guard<std::mutex> l(m_mutex);
+        m_quit = true;
+    }
+    ++m_latest; // cancels a running search
+    m_cv.notify_all();
+    m_thread.join();
+}
+
+quint64 SearchController::submit(const QString &text, const SearchOptions &opt, SortKey key,
+                                 bool descending)
+{
+    quint64 id;
+    {
+        std::lock_guard<std::mutex> l(m_mutex);
+        id = ++m_latest;
+        m_text = text;
+        m_opt = opt;
+        m_key = key;
+        m_desc = descending;
+        m_pending = true;
+    }
+    m_cv.notify_all();
+    return id;
+}
+
+void SearchController::run()
+{
+    for (;;) {
+        QString text;
+        SearchOptions opt;
+        SortKey key;
+        bool desc;
+        quint64 id;
+        {
+            std::unique_lock<std::mutex> l(m_mutex);
+            m_cv.wait(l, [this] { return m_quit || m_pending; });
+            if (m_quit)
+                return;
+            m_pending = false;
+            text = m_text;
+            opt = m_opt;
+            key = m_key;
+            desc = m_desc;
+            id = m_latest.load();
+        }
+        QString error;
+        QueryPtr q = Query::parse(text, opt, &error);
+        IndexPtr ix = m_manager->snapshot();
+        auto res = std::make_shared<SearchResult>(
+            runSearch(ix, *q, key, desc, [this, id] { return m_latest.load(std::memory_order_relaxed) != id; }));
+        if (res->cancelled)
+            continue;
+        emit finished(id, res, error);
+    }
+}
+
+} // namespace us

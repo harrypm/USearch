@@ -1,0 +1,119 @@
+// USearch - Universal Search
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "config.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFileInfo>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QStorageInfo>
+
+namespace us {
+
+std::string normalizePath(const QString &path)
+{
+    QString p = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+#ifdef _WIN32
+    if (p.size() == 2 && p.at(1) == QLatin1Char(':'))
+        p += QLatin1Char('/');
+#endif
+    if (p.size() > 1 && p.endsWith(QLatin1Char('/'))) {
+#ifdef _WIN32
+        if (!(p.size() == 3 && p.at(1) == QLatin1Char(':')))
+#endif
+            p.chop(1);
+    }
+    p = QDir::toNativeSeparators(p);
+    const QByteArray b = p.toUtf8();
+    return std::string(b.constData(), size_t(b.size()));
+}
+
+IndexConfig IndexConfig::defaults()
+{
+    IndexConfig c;
+#ifdef _WIN32
+    // Like Everything: every local fixed drive.
+    for (const QStorageInfo &v : QStorageInfo::mountedVolumes()) {
+        if (!v.isValid() || !v.isReady())
+            continue;
+        const QString root = v.rootPath();
+        if (root.size() <= 3 && root.at(1) == QLatin1Char(':')) {
+            const QByteArray fs = v.fileSystemType().toUpper();
+            if (fs == "NTFS" || fs == "REFS" || fs == "EXFAT" || fs == "FAT32")
+                c.roots << root;
+        }
+    }
+    if (c.roots.isEmpty())
+        c.roots << QStringLiteral("C:/");
+#else
+    c.roots << QDir::homePath();
+    c.excludePaths << QStringLiteral("/proc") << QStringLiteral("/sys") << QStringLiteral("/dev")
+                   << QStringLiteral("/run");
+#endif
+    return c;
+}
+
+IndexConfig IndexConfig::load()
+{
+    QSettings s;
+    if (!s.contains(QStringLiteral("index/roots")))
+        return defaults();
+    IndexConfig c;
+    c.roots = s.value(QStringLiteral("index/roots")).toStringList();
+    c.excludePaths = s.value(QStringLiteral("index/excludePaths")).toStringList();
+    c.excludeNames = s.value(QStringLiteral("index/excludeNames")).toStringList();
+    c.excludeHidden = s.value(QStringLiteral("index/excludeHidden"), false).toBool();
+    c.useNtfsMft = s.value(QStringLiteral("index/useNtfsMft"), true).toBool();
+    c.watch = s.value(QStringLiteral("index/watch"), true).toBool();
+    c.rescanMinutes = s.value(QStringLiteral("index/rescanMinutes"), 0).toInt();
+    return c;
+}
+
+void IndexConfig::save() const
+{
+    QSettings s;
+    s.setValue(QStringLiteral("index/roots"), roots);
+    s.setValue(QStringLiteral("index/excludePaths"), excludePaths);
+    s.setValue(QStringLiteral("index/excludeNames"), excludeNames);
+    s.setValue(QStringLiteral("index/excludeHidden"), excludeHidden);
+    s.setValue(QStringLiteral("index/useNtfsMft"), useNtfsMft);
+    s.setValue(QStringLiteral("index/watch"), watch);
+    s.setValue(QStringLiteral("index/rescanMinutes"), rescanMinutes);
+}
+
+QByteArray IndexConfig::fingerprint() const
+{
+    QCryptographicHash h(QCryptographicHash::Sha1);
+    for (const std::string &r : nativeRoots())
+        h.addData(QByteArray::fromStdString(r) + '\n');
+    h.addData("|" + excludePaths.join(QLatin1Char('\n')).toUtf8());
+    h.addData("|" + excludeNames.join(QLatin1Char('\n')).toUtf8());
+    h.addData(excludeHidden ? "|h1" : "|h0");
+    return h.result();
+}
+
+std::vector<std::string> IndexConfig::nativeRoots() const
+{
+    std::vector<std::string> out;
+    for (const QString &r : roots) {
+        if (r.trimmed().isEmpty())
+            continue;
+        const std::string n = normalizePath(r);
+        bool dup = false;
+        for (const std::string &o : out)
+            dup = dup || o == n;
+        if (!dup)
+            out.push_back(n);
+    }
+    return out;
+}
+
+QString defaultDatabasePath()
+{
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    QDir().mkpath(dir);
+    return dir + QStringLiteral("/index.usdb");
+}
+
+} // namespace us

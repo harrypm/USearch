@@ -1,0 +1,64 @@
+// USearch - Universal Search
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Query syntax (FSearch / Everything style):
+//   foo bar          both (AND)          foo | bar, foo OR bar   either
+//   !foo, NOT foo    not                 ( ... )                 grouping
+//   "a b"            literal with spaces *.mp4, img_??.jpg       wildcards (whole name)
+//   a/b or a\b       matches the full path
+//   ext:mp4;mkv  file:  folder:  size:>1mb  size:10kb..2mb  size:large
+//   dm:today  dm:2024  dm:2024-05  dm:>2024-01-01  dm:2024-01..2024-03
+//   path:  nopath:  case:  nocase:  regex:  exact:  parent:<folder>
+#pragma once
+
+#include "index.h"
+
+#include <QString>
+
+#include <memory>
+#include <string>
+
+namespace us {
+
+struct SearchOptions {
+    bool matchCase = false;
+    bool matchPath = false;
+    bool regex = false; // the whole query is one regular expression
+};
+
+// Per-thread scratch space for matching.
+struct MatchScratch {
+    std::string path;
+    uint32_t pathFor = kNoParent;
+    bool pathFolded = false;
+    std::string parent;
+    uint32_t parentFor = kNoParent;
+    bool parentFolded = false;
+    QString text;
+};
+
+struct QueryNode;
+
+class Query {
+public:
+    Query();
+    ~Query();
+    static std::shared_ptr<const Query> parse(const QString &text, const SearchOptions &opt,
+                                              QString *error = nullptr);
+    bool matchesEverything() const;
+    bool matches(const Index &ix, uint32_t i, MatchScratch &s) const;
+    // Readable form of the parsed tree (used by tests).
+    std::string describe() const;
+
+private:
+    std::unique_ptr<QueryNode> m_root;
+};
+
+using QueryPtr = std::shared_ptr<const Query>;
+
+// Helpers shared with the GUI and CLI.
+bool parseSizeFilter(const QString &s, int64_t *lo, int64_t *hi);
+bool parseDateFilter(const QString &s, int64_t *lo, int64_t *hi);
+QString formatSize(int64_t bytes);
+
+} // namespace us

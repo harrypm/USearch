@@ -1,0 +1,155 @@
+// USearch - Universal Search
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// usearch-cli: the same index and query engine from a terminal.
+//   usearch-cli --root ~/Music "*.flac size:>50mb"
+//   usearch-cli "report ext:pdf"           (uses the GUI's settings and saved index)
+#include "core/config.h"
+#include "core/database.h"
+#include "core/indexmanager.h"
+#include "core/query.h"
+#include "core/scanner.h"
+#include "core/search.h"
+#include "core/update.h"
+
+#include <QCommandLineParser>
+#include <QCoreApplication>
+#include <QElapsedTimer>
+
+#include <cstdio>
+
+using namespace us;
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    QCoreApplication::setOrganizationName(QStringLiteral("USearch"));
+    QCoreApplication::setApplicationName(QStringLiteral("USearch"));
+    QCoreApplication::setApplicationVersion(QStringLiteral(USEARCH_VERSION));
+
+    QCommandLineParser p;
+    p.setApplicationDescription(QStringLiteral("USearch command line search"));
+    p.addHelpOption();
+    p.addVersionOption();
+    QCommandLineOption root(QStringLiteral("root"), QStringLiteral("Folder to index (repeatable). Without it the GUI's settings and saved index are used."), QStringLiteral("folder"));
+    QCommandLineOption exclude(QStringLiteral("exclude"), QStringLiteral("Folder to skip (repeatable)."), QStringLiteral("folder"));
+    QCommandLineOption excludeName(QStringLiteral("exclude-name"), QStringLiteral("Name pattern to skip, e.g. .git (repeatable)."), QStringLiteral("pattern"));
+    QCommandLineOption db(QStringLiteral("db"), QStringLiteral("Index file to load/save."), QStringLiteral("file"));
+    QCommandLineOption rescan(QStringLiteral("rescan"), QStringLiteral("Scan even if a saved index exists."));
+    QCommandLineOption noMft(QStringLiteral("no-mft"), QStringLiteral("Windows: never read the NTFS master file table."));
+    QCommandLineOption matchCase(QStringLiteral("case"), QStringLiteral("Match case."));
+    QCommandLineOption matchPath(QStringLiteral("path"), QStringLiteral("Match against full paths."));
+    QCommandLineOption regex(QStringLiteral("regex"), QStringLiteral("The query is a regular expression."));
+    QCommandLineOption sort(QStringLiteral("sort"), QStringLiteral("name, path, size, date or type."), QStringLiteral("key"), QStringLiteral("name"));
+    QCommandLineOption desc(QStringLiteral("desc"), QStringLiteral("Sort descending."));
+    QCommandLineOption limit(QStringLiteral("limit"), QStringLiteral("Print at most N results."), QStringLiteral("N"), QStringLiteral("0"));
+    QCommandLineOption count(QStringLiteral("count"), QStringLiteral("Print only the number of results."));
+    QCommandLineOption stats(QStringLiteral("stats"), QStringLiteral("Print index and timing details to stderr."));
+    QCommandLineOption benchUpdate(QStringLiteral("bench-update"), QStringLiteral("Time one live update (re-reading the first root folder) and exit."));
+    p.addOptions({root, exclude, excludeName, db, rescan, noMft, matchCase, matchPath, regex, sort, desc, limit, count, stats, benchUpdate});
+    p.addPositionalArgument(QStringLiteral("query"), QStringLiteral("Search text (all arguments are joined)."));
+    p.process(app);
+
+    IndexConfig cfg;
+    if (p.isSet(root)) {
+        cfg.roots = p.values(root);
+        cfg.excludePaths = p.values(exclude);
+        cfg.excludeNames = p.values(excludeName);
+    } else {
+        cfg = IndexConfig::load();
+        cfg.excludePaths += p.values(exclude);
+        cfg.excludeNames += p.values(excludeName);
+    }
+    if (p.isSet(noMft))
+        cfg.useNtfsMft = false;
+    cfg.watch = false;
+
+    QString dbPath;
+    if (p.isSet(db))
+        dbPath = p.value(db);
+    else if (!p.isSet(root))
+        dbPath = defaultDatabasePath();
+
+    QElapsedTimer timer;
+    timer.start();
+    IndexPtr ix;
+    QString loadNote;
+    if (!dbPath.isEmpty() && !p.isSet(rescan)) {
+        QString err;
+        ix = loadIndex(dbPath, cfg.fingerprint(), &err);
+        loadNote = ix ? QStringLiteral("loaded %1").arg(dbPath) : QStringLiteral("not loaded (%1)").arg(err);
+    }
+    if (!ix) {
+        IndexManager m;
+        m.setDatabasePath(dbPath);
+        m.start(cfg, false);
+        if (!m.waitIdle(24 * 3600 * 1000)) {
+            std::fprintf(stderr, "scan did not finish\n");
+            return 2;
+        }
+        ix = m.snapshot();
+        if (p.isSet(stats))
+            std::fprintf(stderr, "%s\n", m.scanNotes().toUtf8().constData());
+    }
+    if (!ix) {
+        std::fprintf(stderr, "no index\n");
+        return 2;
+    }
+    const qint64 indexMs = timer.elapsed();
+
+    if (p.isSet(benchUpdate)) {
+        std::atomic<bool> cancel{false};
+        Scanner sc(cfg, &cancel);
+        QElapsedTimer t;
+        t.start();
+        auto updated = applyRefresh(*ix, {{std::string(ix->name(ix->roots.at(0))), false}}, sc);
+        std::printf("update of %zu entries: %lld ms\n", updated ? updated->size() : 0, (long long)t.elapsed());
+        return 0;
+    }
+
+    const QString key = p.value(sort).toLower();
+    SortKey k = SortKey::Name;
+    if (key == QLatin1String("path"))
+        k = SortKey::Path;
+    else if (key == QLatin1String("size"))
+        k = SortKey::Size;
+    else if (key == QLatin1String("date") || key == QLatin1String("modified"))
+        k = SortKey::Modified;
+    else if (key == QLatin1String("type"))
+        k = SortKey::Type;
+
+    SearchOptions opt;
+    opt.matchCase = p.isSet(matchCase);
+    opt.matchPath = p.isSet(matchPath);
+    opt.regex = p.isSet(regex);
+    QString err;
+    QueryPtr q = Query::parse(p.positionalArguments().join(QLatin1Char(' ')), opt, &err);
+    if (!err.isEmpty())
+        std::fprintf(stderr, "%s\n", err.toUtf8().constData());
+    const SearchResult r = runSearch(ix, *q, k, p.isSet(desc));
+
+    if (p.isSet(stats)) {
+        std::fprintf(stderr, "index: %zu entries (%llu files, %llu folders) in %lld ms %s\n",
+                     ix->size(), (unsigned long long)ix->fileCount, (unsigned long long)ix->folderCount,
+                     (long long)indexMs, loadNote.toUtf8().constData());
+        std::fprintf(stderr, "search: %zu results in %.2f ms, query %s\n", r.ids.size(), r.ms,
+                     q->describe().c_str());
+    }
+    if (p.isSet(count)) {
+        std::printf("%zu\n", r.ids.size());
+        return 0;
+    }
+    const size_t max = p.value(limit).toULongLong();
+    size_t printed = 0;
+    std::string line;
+    for (uint32_t id : r.ids) {
+        if (max && printed >= max)
+            break;
+        line.clear();
+        ix->appendPath(id, line, false);
+        line.push_back('\n');
+        std::fwrite(line.data(), 1, line.size(), stdout);
+        ++printed;
+    }
+    return 0;
+}

@@ -1,0 +1,100 @@
+// USearch - Universal Search
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Owns the live index. All scanning and updating happens on one background
+// thread that builds a new snapshot and swaps it in. snapshot() only copies a
+// shared pointer under a short lock, so searching never waits for a scan.
+#pragma once
+
+#include "config.h"
+#include "index.h"
+#include "update.h"
+
+#include <QObject>
+#include <QString>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace us {
+
+class Watcher;
+
+class IndexManager : public QObject {
+    Q_OBJECT
+public:
+    enum class State { Idle, Loading, Scanning, Updating };
+
+    explicit IndexManager(QObject *parent = nullptr);
+    ~IndexManager() override;
+
+    // Empty path = do not load or save an index file.
+    void setDatabasePath(const QString &path);
+    QString databasePath() const { return m_dbPath; }
+    // How long to gather change events before applying them (default 1000 ms).
+    void setUpdateDelay(int ms) { m_debounceMs = ms; }
+
+    // Loads the saved index (if it matches config), then rescans in the background.
+    void start(const IndexConfig &config, bool loadSaved = true);
+    // New settings: rescans in the background; the old index stays searchable.
+    void setConfig(const IndexConfig &config);
+    IndexConfig config() const;
+    void rescan();
+    // Thread-safe; watchers call this.
+    void requestRefresh(std::vector<RefreshRequest> requests);
+
+    IndexPtr snapshot() const;
+    State state() const { return m_state.load(); }
+    QString statusText() const;
+    QString scanNotes() const;
+    QString watcherText() const;
+    // Blocks until the worker has nothing to do (tests, CLI).
+    bool waitIdle(int timeoutMs);
+    // Saves now if anything changed since the last save.
+    void saveNow();
+
+signals:
+    void indexChanged();
+    void statusChanged(const QString &text);
+    void progress(qulonglong entries, const QString &where);
+
+private:
+    void run();
+    void publish(std::shared_ptr<Index> ix);
+    void setState(State s, const QString &text);
+    void restartWatcher(const std::vector<std::string> &journalRoots);
+    void saveIfDirty();
+
+    QString m_dbPath;
+    int m_debounceMs = 1000;
+
+    mutable std::mutex m_mutex; // guards everything below up to m_quit
+    std::condition_variable m_cv;
+    IndexConfig m_config;
+    IndexPtr m_index;
+    bool m_fullPending = false;
+    bool m_loadPending = false;
+    std::vector<RefreshRequest> m_pendingRefresh;
+    std::chrono::steady_clock::time_point m_refreshDue;
+    bool m_busy = false;
+    bool m_quit = false;
+    QString m_status;
+    QString m_notes;
+    uint64_t m_configGen = 0;
+
+    std::atomic<bool> m_cancel{false};
+    std::atomic<State> m_state{State::Idle};
+    std::atomic<bool> m_dirty{false};
+    std::chrono::steady_clock::time_point m_lastSave;
+    std::chrono::steady_clock::time_point m_lastFull;
+    std::unique_ptr<Watcher> m_watcher;
+    std::string m_dbDir;
+    std::thread m_thread;
+};
+
+} // namespace us

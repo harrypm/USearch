@@ -1,0 +1,58 @@
+// USearch - Universal Search
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include "core/indexmanager.h"
+#include "core/searchcontroller.h"
+
+#include <QMainWindow>
+
+class QAction;
+class QLabel;
+class QLineEdit;
+class QTableView;
+class ResultModel;
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    MainWindow(us::IndexManager *manager, QWidget *parent = nullptr);
+    ~MainWindow() override;
+
+    // For tests.
+    QLineEdit *searchEdit() const { return m_edit; }
+    ResultModel *model() const { return m_model; }
+    quint64 lastFinishedId() const { return m_lastFinished; }
+
+    void openRow(int row);
+    void showInFolder(int row);
+
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override;
+    void closeEvent(QCloseEvent *e) override;
+
+private:
+    void search();
+    void onFinished(quint64 id, us::SearchResultPtr result, const QString &error);
+    void contextMenu(const QPoint &pos);
+    void openSettings();
+    void showSyntax();
+    void showAbout();
+    QList<int> selectedRows() const;
+    void copyText(const QStringList &lines);
+
+    us::IndexManager *m_manager;
+    us::SearchController *m_search;
+    ResultModel *m_model;
+    QLineEdit *m_edit;
+    QTableView *m_view;
+    QLabel *m_countLabel;
+    QLabel *m_indexLabel;
+    QAction *m_case;
+    QAction *m_path;
+    QAction *m_regex;
+    quint64 m_lastSubmitted = 0;
+    quint64 m_lastFinished = 0;
+    QString m_submittedQuery;
+    QString m_shownQuery;
+};
