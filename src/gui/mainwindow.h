@@ -24,6 +24,11 @@ public:
     ResultModel *model() const { return m_model; }
     quint64 lastFinishedId() const { return m_lastFinished; }
 
+    // For tests: pinned paths, and the content check without its dialogs.
+    QStringList pins() const { return m_pins; }
+    void setPinsForTest(const QStringList &p);
+    bool runContentCheck(bool showDialogs);
+
     void openRow(int row);
     void showInFolder(int row);
 
@@ -34,6 +39,10 @@ protected:
 
 private:
     void search();
+    void onIndexChanged();
+    void togglePins(const QList<int> &rows);
+    void setQueryWord(const QString &word);
+    void checkDuplicatesByContent();
     void onFinished(quint64 id, us::SearchResultPtr result, const QString &error);
     void contextMenu(const QPoint &pos);
     void openSettings();
@@ -57,6 +66,8 @@ private:
     QAction *m_path;
     QAction *m_regex;
     QAction *m_lockAction = nullptr;
+    QStringList m_pins;
+    bool m_contentView = false; // showing a content check: live updates must not replace it
     quint64 m_lastSubmitted = 0;
     quint64 m_lastFinished = 0;
     QString m_submittedQuery;

@@ -626,6 +626,55 @@ QString formatSize(int64_t bytes)
     return QStringLiteral("%1 %2").arg(QLocale().toString(v, 'f', v < 10 ? 2 : 1), QLatin1String(units[u]));
 }
 
+// Takes the whole-query keywords (dupe:, pinned:) out of the text. They are
+// recognised as separate words outside quotes.
+static QString takeQueryWideTerms(const QString &text, uint8_t *dupe, bool *pinned, QString *err)
+{
+    QString out;
+    out.reserve(text.size());
+    bool inQuote = false;
+    const qsizetype n = text.size();
+    qsizetype i = 0;
+    while (i < n) {
+        const QChar c = text.at(i);
+        if (c == QLatin1Char('"')) {
+            inQuote = !inQuote;
+            out += c;
+            ++i;
+            continue;
+        }
+        if (!inQuote && (i == 0 || text.at(i - 1).isSpace()) && !c.isSpace()) {
+            qsizetype end = i;
+            while (end < n && !text.at(end).isSpace())
+                ++end;
+            const QString w = text.mid(i, end - i).toLower();
+            if (w == QLatin1String("pinned:") || w == QLatin1String("pin:")) {
+                *pinned = true;
+                i = end;
+                continue;
+            }
+            if (w.startsWith(QLatin1String("dupe:")) || w.startsWith(QLatin1String("dupes:"))) {
+                const QString arg = w.mid(w.indexOf(QLatin1Char(':')) + 1);
+                uint8_t mode = 0;
+                for (const QString &part : arg.split(QRegularExpression(QStringLiteral("[;,+]")), Qt::SkipEmptyParts)) {
+                    if (part == QLatin1String("name"))
+                        mode |= kDupeName;
+                    else if (part == QLatin1String("size"))
+                        mode |= kDupeSize;
+                    else if (err)
+                        *err = QStringLiteral("Bad dupe mode: %1 (use name, size or name;size)").arg(part);
+                }
+                *dupe = mode ? mode : uint8_t(kDupeName | kDupeSize);
+                i = end;
+                continue;
+            }
+        }
+        out += c;
+        ++i;
+    }
+    return out;
+}
+
 Query::Query() = default;
 Query::~Query() = default;
 
@@ -637,7 +686,8 @@ std::shared_ptr<const Query> Query::parse(const QString &text, const SearchOptio
         q->m_root = text.isEmpty() ? make(QueryNode::True) : textTerm(text, f, error);
         return q;
     }
-    Parser p(tokenize(text), opt, error);
+    const QString rest = takeQueryWideTerms(text, &q->m_dupe, &q->m_pinnedOnly, error);
+    Parser p(tokenize(rest), opt, error);
     NodePtr root = p.parseOr();
     // Stray ")" etc.: keep parsing the rest as more AND terms.
     while (p.pos < p.toks.size()) {

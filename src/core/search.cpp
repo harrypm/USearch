@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "search.h"
 
+#include <string_view>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -72,8 +74,134 @@ void sortResults(const Index &ix, std::vector<uint32_t> &ids, SortKey key, bool 
     }
 }
 
+std::vector<uint32_t> resolvePaths(const Index &ix, const std::vector<std::string> &paths)
+{
+    std::vector<uint32_t> out;
+    std::string candidate;
+    for (const std::string &p : paths) {
+        size_t cut = p.size();
+        while (cut > 0 && (p[cut - 1] == kSep || p[cut - 1] == '/'))
+            --cut;
+        const size_t slash = p.find_last_of(kSep == '/' ? "/" : "\\/", cut ? cut - 1 : 0);
+        if (slash == std::string::npos || cut == 0)
+            continue; // a root or nothing: roots are never results
+        const std::string folded = foldCase(std::string_view(p).substr(slash + 1, cut - slash - 1));
+        const std::string_view want(p.data(), cut);
+        auto lo = std::lower_bound(ix.byName.begin(), ix.byName.end(), folded,
+                                   [&ix](uint32_t id, const std::string &f) { return ix.foldedName(id) < f; });
+        uint32_t found = kNoParent;
+        for (auto it = lo; it != ix.byName.end() && ix.foldedName(*it) == folded; ++it) {
+            candidate.clear();
+            ix.appendPath(*it, candidate, false);
+            if (candidate == want) {
+                found = *it;
+                break;
+            }
+#if defined(_WIN32) || defined(__APPLE__)
+            if (found == kNoParent && foldCase(candidate) == foldCase(want))
+                found = *it; // same path in another case; keep looking for an exact one
+#endif
+        }
+        if (found != kNoParent)
+            out.push_back(found);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+void groupDuplicates(const Index &ix, uint8_t mode, std::vector<uint32_t> &ids,
+                     std::vector<uint32_t> &group, size_t *groups, int64_t *extraCopyBytes)
+{
+    const bool byName = mode & kDupeName;
+    const bool bySize = mode & kDupeSize;
+    // Size only: files only (a folder's size is the total of its contents, never a copy).
+    auto same = [&](uint32_t a, uint32_t b) {
+        if (ix.isDir(a) != ix.isDir(b))
+            return false;
+        if (bySize && ix.entries[a].size != ix.entries[b].size)
+            return false;
+        return !byName || ix.foldedName(a) == ix.foldedName(b);
+    };
+    auto mix = [](uint64_t x) {
+        x ^= x >> 33;
+        x *= 0xff51afd7ed558ccdULL;
+        x ^= x >> 33;
+        x *= 0xc4ceb9fe1a85ec53ULL;
+        return x ^ (x >> 33);
+    };
+    // (hash, position) for every candidate; equal keys end up next to each other.
+    std::vector<std::pair<uint64_t, uint32_t>> hp;
+    hp.reserve(ids.size());
+    for (uint32_t pos = 0; pos < ids.size(); ++pos) {
+        const uint32_t id = ids[pos];
+        if (!byName && ix.isDir(id))
+            continue;
+        uint64_t h = ix.isDir(id) ? 0x9e3779b97f4a7c15ULL : 0;
+        if (bySize)
+            h ^= mix(uint64_t(ix.entries[id].size) + 0x632be59bd9b4e019ULL);
+        if (byName)
+            h ^= mix(std::hash<std::string_view>{}(ix.foldedName(id)));
+        hp.emplace_back(h, pos);
+    }
+    std::sort(hp.begin(), hp.end());
+    // Within each run of equal hashes, split by the real key (a hash match is not
+    // trusted). Members of a class of 2 or more are kept as (first position, position).
+    std::vector<std::pair<uint32_t, uint32_t>> kept;
+    std::vector<uint32_t> firstOf;
+    int64_t extra = 0;
+    for (size_t i = 0; i < hp.size();) {
+        size_t j = i + 1;
+        while (j < hp.size() && hp[j].first == hp[i].first)
+            ++j;
+        if (j - i >= 2) {
+            // Usually one class per run; positions in a run are ascending.
+            std::vector<size_t> classes; // index into hp of each class's first member
+            firstOf.assign(j - i, 0);
+            for (size_t k = i; k < j; ++k) {
+                size_t c = 0;
+                while (c < classes.size() && !same(ids[hp[classes[c]].second], ids[hp[k].second]))
+                    ++c;
+                if (c == classes.size())
+                    classes.push_back(k);
+                firstOf[k - i] = uint32_t(c);
+            }
+            for (size_t c = 0; c < classes.size(); ++c) {
+                size_t members = 0;
+                for (size_t k = i; k < j; ++k)
+                    members += firstOf[k - i] == c;
+                if (members < 2)
+                    continue;
+                const uint32_t first = hp[classes[c]].second;
+                if (bySize && !ix.isDir(ids[first])) // folders: their files are counted already
+                    extra += ix.entries[ids[first]].size * int64_t(members - 1);
+                for (size_t k = i; k < j; ++k) {
+                    if (firstOf[k - i] == c)
+                        kept.emplace_back(first, hp[k].second);
+                }
+            }
+        }
+        i = j;
+    }
+    // Groups in the order of their first member, members in the incoming order.
+    std::sort(kept.begin(), kept.end());
+    std::vector<uint32_t> out(kept.size());
+    group.resize(kept.size());
+    uint32_t g = 0;
+    for (size_t k = 0; k < kept.size(); ++k) {
+        if (k > 0 && kept[k].first != kept[k - 1].first)
+            ++g;
+        group[k] = g;
+        out[k] = ids[kept[k].second];
+    }
+    ids.swap(out);
+    *groups = kept.empty() ? 0 : size_t(g) + 1;
+    *extraCopyBytes = bySize ? extra : 0;
+}
+
 SearchResult runSearch(const IndexPtr &index, const Query &query, SortKey key, bool desc,
-                       const std::function<bool()> &cancelled, int threads)
+                       const std::function<bool()> &cancelled, int threads,
+                       const std::vector<uint32_t> *pinned)
 {
     const auto t0 = std::chrono::steady_clock::now();
     SearchResult res;
@@ -140,7 +268,21 @@ SearchResult runSearch(const IndexPtr &index, const Query &query, SortKey key, b
         res.cancelled = true;
         return res;
     }
+    auto isPinned = [pinned](uint32_t id) {
+        return pinned && std::binary_search(pinned->begin(), pinned->end(), id);
+    };
+    if (query.pinnedOnly()) {
+        res.ids.erase(std::remove_if(res.ids.begin(), res.ids.end(), [&](uint32_t id) { return !isPinned(id); }),
+                      res.ids.end());
+    }
     sortResults(ix, res.ids, key, desc);
+    if (query.dupeMode()) {
+        groupDuplicates(ix, query.dupeMode(), res.ids, res.group, &res.groups, &res.extraCopyBytes);
+    } else if (pinned && !pinned->empty()) {
+        // Pinned entries first, each part keeping the chosen sort order.
+        auto mid = std::stable_partition(res.ids.begin(), res.ids.end(), isPinned);
+        res.pinned = size_t(mid - res.ids.begin());
+    }
     for (uint32_t id : res.ids) {
         if (ix.isDir(id))
             ++res.folders;

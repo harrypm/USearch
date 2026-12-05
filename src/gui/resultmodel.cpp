@@ -3,6 +3,8 @@
 #include "resultmodel.h"
 
 #include <QDateTime>
+#include <QFont>
+#include <QColor>
 #include <QFileInfo>
 #include <QLocale>
 #include <QMimeData>
@@ -116,7 +118,25 @@ QVariant ResultModel::data(const QModelIndex &index, int role) const
             return iconFor(id);
         break;
     case Qt::ToolTipRole:
+        if (size_t(index.row()) < m_result->pinned)
+            return tr("📌 Pinned: %1").arg(QString::fromStdString(ix.path(id)));
+        if (!m_result->group.empty())
+            return tr("Duplicate set %1: %2").arg(m_result->group[size_t(index.row())] + 1)
+                .arg(QString::fromStdString(ix.path(id)));
         return QString::fromStdString(ix.path(id));
+    case Qt::FontRole:
+        if (size_t(index.row()) < m_result->pinned) {
+            QFont f;
+            f.setBold(true);
+            return f;
+        }
+        break;
+    case Qt::BackgroundRole:
+        if (size_t(index.row()) < m_result->pinned)
+            return QColor(249, 115, 22, 40); // the app's orange, faint
+        if (!m_result->group.empty() && (m_result->group[size_t(index.row())] & 1))
+            return QColor(128, 128, 128, 36); // every other duplicate set
+        break;
     case Qt::TextAlignmentRole:
         if (index.column() == SizeCol)
             return int(Qt::AlignRight | Qt::AlignVCenter);

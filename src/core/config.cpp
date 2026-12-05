@@ -9,6 +9,10 @@
 #include <QStandardPaths>
 #include <QStorageInfo>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace us {
 
 std::string normalizePath(const QString &path)
@@ -39,6 +43,12 @@ IndexConfig IndexConfig::defaults()
             continue;
         const QString root = v.rootPath();
         if (root.size() <= 3 && root.at(1) == QLatin1Char(':')) {
+            // Local fixed drives only. Mapped network drives are per logon session: an
+            // elevated process does not see them, so including them would make the
+            // admin and non-admin drive lists (and saved index) disagree.
+            const std::wstring w = root.left(2).toStdWString() + L"\\";
+            if (GetDriveTypeW(w.c_str()) != DRIVE_FIXED)
+                continue;
             const QByteArray fs = v.fileSystemType().toUpper();
             if (fs == "NTFS" || fs == "REFS" || fs == "EXFAT" || fs == "FAT32")
                 c.roots << root;
@@ -127,6 +137,16 @@ void PrivacyConfig::save() const
     s.setValue(QStringLiteral("privacy/encrypt"), encrypt);
     s.setValue(QStringLiteral("privacy/keyFile"), keyFile);
     s.setValue(QStringLiteral("privacy/kdfStrength"), kdfStrength);
+}
+
+QStringList loadPins()
+{
+    return QSettings().value(QStringLiteral("pins/paths")).toStringList();
+}
+
+void savePins(const QStringList &paths)
+{
+    QSettings().setValue(QStringLiteral("pins/paths"), paths);
 }
 
 QString defaultDatabasePath()

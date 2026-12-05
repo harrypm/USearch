@@ -40,6 +40,10 @@ struct PrivacyConfig {
     void save() const;
 };
 
+// Pinned files and folders (full native paths), shown at the top of results.
+QStringList loadPins();
+void savePins(const QStringList &paths);
+
 // Cleans a user-given path: absolute, native separators, no trailing separator
 // (except a drive root "C:\" or "/").
 std::string normalizePath(const QString &path);

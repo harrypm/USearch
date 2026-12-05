@@ -118,6 +118,8 @@ int main(int argc, char **argv)
         QString err;
         ix = loadIndex(dbPath, cfg.fingerprint(), &err, masterKey.get());
         loadNote = ix ? QStringLiteral("loaded %1").arg(dbPath) : QStringLiteral("not loaded (%1)").arg(err);
+        if (!ix && p.isSet(stats))
+            std::fprintf(stderr, "saved index %s, scanning instead\n", loadNote.toUtf8().constData());
     }
     if (!ix) {
         IndexManager m;
@@ -174,6 +176,9 @@ int main(int argc, char **argv)
                      (long long)indexMs, loadNote.toUtf8().constData());
         std::fprintf(stderr, "search: %zu results in %.2f ms, query %s\n", r.ids.size(), r.ms,
                      q->describe().c_str());
+        if (q->dupeMode())
+            std::fprintf(stderr, "duplicates: %zu sets, %s in extra copies\n", r.groups,
+                         formatSize(r.extraCopyBytes).toUtf8().constData());
     }
     if (p.isSet(count)) {
         std::printf("%zu\n", r.ids.size());
@@ -182,10 +187,13 @@ int main(int argc, char **argv)
     const size_t max = p.value(limit).toULongLong();
     size_t printed = 0;
     std::string line;
-    for (uint32_t id : r.ids) {
+    for (size_t k = 0; k < r.ids.size(); ++k) {
+        const uint32_t id = r.ids[k];
         if (max && printed >= max)
             break;
         line.clear();
+        if (k > 0 && !r.group.empty() && r.group[k] != r.group[k - 1])
+            line.push_back('\n'); // a blank line between duplicate sets
         ix->appendPath(id, line, false);
         line.push_back('\n');
         std::fwrite(line.data(), 1, line.size(), stdout);

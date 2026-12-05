@@ -8,11 +8,14 @@
 
 #include <QMetaType>
 #include <QObject>
+#include <QStringList>
 
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
 
 namespace us {
 
@@ -29,6 +32,8 @@ public:
 
     // Returns the request id that finished() will report.
     quint64 submit(const QString &text, const SearchOptions &opt, SortKey key, bool descending);
+    // Pinned paths: matching ones are listed first. Takes effect from the next submit().
+    void setPins(const QStringList &paths);
 
 signals:
     void finished(quint64 id, us::SearchResultPtr result, const QString &error);
@@ -45,6 +50,14 @@ private:
     SearchOptions m_opt;
     SortKey m_key = SortKey::Name;
     bool m_desc = false;
+    std::vector<std::string> m_pins;
+    uint64_t m_pinsGen = 0;
+    // Pins resolved for one snapshot (search thread only).
+    const Index *m_pinIndex = nullptr;
+    std::weak_ptr<const Index> m_pinIndexAlive;
+    uint64_t m_pinIdsGen = ~0ull;
+    std::vector<uint32_t> m_pinIds;
+    std::vector<std::string> m_pinPaths;
     std::atomic<quint64> m_latest{0};
     std::thread m_thread;
 };

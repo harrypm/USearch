@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFont>
 #include <QPushButton>
 #include <QLineEdit>
 #include <QStandardPaths>
@@ -70,6 +71,57 @@ private Q_SLOTS:
         w.searchEdit()->clear();
         QTest::keyClicks(w.searchEdit(), QStringLiteral("nothing_matches_this"));
         QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 0, 5000);
+        w.close();
+    }
+
+    // Pins go to the top (bold); a dupe: search groups copies and the content
+    // check keeps only identical files, and stays on screen through live updates.
+    void pinsAndDuplicates()
+    {
+        QTemporaryDir tmp;
+        const QString root = tmp.path() + QStringLiteral("/pd");
+        makeFile(root + QStringLiteral("/a/zz_last.txt"), 10);
+        makeFile(root + QStringLiteral("/a/copy.bin"), 300);
+        makeFile(root + QStringLiteral("/b/copy.bin"), 300);
+        makeFile(root + QStringLiteral("/c/aa_first.txt"), 10);
+        {
+            QFile f(root + QStringLiteral("/c/copy.bin")); // same name and size, other bytes
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray(300, 'k'));
+        }
+        IndexConfig c;
+        c.roots = {root};
+        c.useNtfsMft = false;
+        c.watch = true;
+        IndexManager m;
+        m.setUpdateDelay(200);
+        m.start(c, false);
+        QVERIFY(m.waitIdle(30000));
+        MainWindow w(&m);
+        w.show();
+        ResultModel *model = w.model();
+        w.setPinsForTest({});
+        QTest::keyClicks(w.searchEdit(), QStringLiteral("file: .txt"));
+        QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 2, 5000);
+        QCOMPARE(model->name(0), QStringLiteral("aa_first.txt"));
+        w.setPinsForTest({model->fullPath(1)}); // pin zz_last.txt
+        QTRY_COMPARE_WITH_TIMEOUT(model->name(0), QStringLiteral("zz_last.txt"), 5000);
+        QVERIFY(model->data(model->index(0, 0), Qt::FontRole).value<QFont>().bold());
+        QVERIFY(!model->data(model->index(1, 0), Qt::FontRole).isValid());
+        QCOMPARE(loadPins(), w.pins()); // saved
+
+        w.searchEdit()->setText(QStringLiteral("dupe:"));
+        QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 3, 5000); // three copy.bin, same name and size
+        QCOMPARE(model->result()->groups, size_t(1));
+        QVERIFY(w.runContentCheck(false));
+        QCOMPARE(model->rowCount(), 2); // c/copy.bin has other bytes
+        const QString other = nat(root + QStringLiteral("/c/copy.bin"));
+        QVERIFY(model->fullPath(0) != other && model->fullPath(1) != other);
+        // A live update does not replace the content check view.
+        makeFile(root + QStringLiteral("/d/new.txt"), 1);
+        QTest::qWait(1500);
+        QCOMPARE(model->rowCount(), 2);
+        w.setPinsForTest({});
         w.close();
     }
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mainwindow.h"
 
+#include "core/duplicates.h"
 #include "core/platform.h"
 #include "elevate.h"
 #include "resultmodel.h"
@@ -25,14 +26,20 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QEventLoop>
 #include <QProcess>
+#include <QProgressDialog>
+#include <QRegularExpression>
 #include <QScrollBar>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTableView>
+#include <QTimer>
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
+
+#include <thread>
 
 using namespace us;
 
@@ -137,6 +144,24 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
         m_edit->selectAll();
     });
     focus->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_L), QKeySequence(Qt::CTRL | Qt::Key_F)});
+    sm->addSeparator();
+    QAction *pin = sm->addAction(tr("&Pin / unpin selected"), this, [this] { togglePins(selectedRows()); });
+    pin->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_D));
+    sm->addAction(tr("Show pinned &only"), this, [this] { setQueryWord(QStringLiteral("pinned:")); });
+    sm->addAction(tr("U&npin all…"), this, [this] {
+        if (m_pins.isEmpty())
+            return;
+        if (QMessageBox::question(this, tr("Unpin all"), tr("Unpin all %n item(s)?", nullptr, int(m_pins.size())))
+            != QMessageBox::Yes)
+            return;
+        setPinsForTest({});
+    });
+    QMenu *dupes = sm->addMenu(tr("Find &duplicates"));
+    dupes->addAction(tr("Same name and size"), this, [this] { setQueryWord(QStringLiteral("dupe:")); });
+    dupes->addAction(tr("Same name"), this, [this] { setQueryWord(QStringLiteral("dupe:name")); });
+    dupes->addAction(tr("Same size"), this, [this] { setQueryWord(QStringLiteral("dupe:size")); });
+    dupes->addSeparator();
+    dupes->addAction(tr("Check duplicates by &content…"), this, &MainWindow::checkDuplicatesByContent);
 
     QMenu *view = menuBar()->addMenu(tr("&View"));
     QMenu *themeMenu = view->addMenu(tr("&Theme"));
@@ -165,7 +190,7 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     connect(m_edit, &QLineEdit::textChanged, this, &MainWindow::search);
     connect(m_search, &SearchController::finished, this, &MainWindow::onFinished);
     connect(m_model, &ResultModel::sortRequested, this, &MainWindow::search);
-    connect(m_manager, &IndexManager::indexChanged, this, &MainWindow::search);
+    connect(m_manager, &IndexManager::indexChanged, this, &MainWindow::onIndexChanged);
     connect(m_manager, &IndexManager::statusChanged, m_indexLabel, &QLabel::setText);
     connect(m_view, &QTableView::doubleClicked, this, [this](const QModelIndex &i) { openRow(i.row()); });
     connect(m_view, &QTableView::customContextMenuRequested, this, &MainWindow::contextMenu);
@@ -178,6 +203,8 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     if (!s.contains(QStringLiteral("window/geometry")))
         resize(1100, 700);
 
+    m_pins = loadPins();
+    m_search->setPins(m_pins);
     m_indexLabel->setText(m_manager->statusText());
     search();
 }
@@ -211,8 +238,150 @@ void MainWindow::closeEvent(QCloseEvent *e)
     e->accept();
 }
 
+void MainWindow::onIndexChanged()
+{
+    if (m_contentView)
+        return; // keep the content check on screen until the search changes
+    search();
+}
+
+void MainWindow::setPinsForTest(const QStringList &p)
+{
+    m_pins = p;
+    savePins(m_pins);
+    m_search->setPins(m_pins);
+    search();
+}
+
+void MainWindow::togglePins(const QList<int> &rows)
+{
+    QStringList paths;
+    for (int r : rows) {
+        const QString p = m_model->fullPath(r);
+        if (!p.isEmpty())
+            paths << p;
+    }
+    if (paths.isEmpty())
+        return;
+    bool allPinned = true;
+    for (const QString &p : paths)
+        allPinned = allPinned && m_pins.contains(p);
+    QStringList pins = m_pins;
+    for (const QString &p : paths) {
+        if (allPinned)
+            pins.removeAll(p);
+        else if (!pins.contains(p))
+            pins << p;
+    }
+    setPinsForTest(pins);
+}
+
+void MainWindow::setQueryWord(const QString &word)
+{
+    // One dupe:/pinned: word at a time; the rest of the search stays.
+    QString t = m_edit->text();
+    t.remove(QRegularExpression(QStringLiteral("(^|\\s)(dupes?:\\S*|pin(ned)?:)(?=\\s|$)"),
+                                QRegularExpression::CaseInsensitiveOption));
+    t = t.trimmed();
+    m_edit->setText(t.isEmpty() ? word : t + QLatin1Char(' ') + word);
+    m_edit->setFocus();
+}
+
+void MainWindow::checkDuplicatesByContent()
+{
+    runContentCheck(true);
+}
+
+bool MainWindow::runContentCheck(bool showDialogs)
+{
+    SearchResultPtr r = m_model->result();
+    if (!r || !r->index || r->group.empty()) {
+        if (showDialogs)
+            QMessageBox::information(this, tr("Check duplicates by content"),
+                                     tr("First list possible duplicates with Search → Find duplicates "
+                                        "(or type dupe: in the search box), then check them by content."));
+        return false;
+    }
+    std::vector<std::vector<uint32_t>> cand(r->groups);
+    for (size_t i = 0; i < r->ids.size(); ++i)
+        cand[r->group[i]].push_back(r->ids[i]);
+    const IndexPtr ix = r->index;
+    auto progress = std::make_shared<ContentCheckProgress>();
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    auto out = std::make_shared<ContentCheckResult>();
+    std::thread worker([=] {
+        *out = groupByContent(*ix, cand, progress.get(), cancel.get());
+        *done = true;
+    });
+    {
+        QProgressDialog dlg(tr("Comparing file contents…"), tr("Cancel"), 0, 1000, this);
+        dlg.setWindowTitle(tr("Check duplicates by content"));
+        dlg.setWindowModality(Qt::WindowModal);
+        dlg.setMinimumDuration(400);
+        dlg.setAutoClose(false);
+        dlg.setAutoReset(false);
+        QEventLoop loop;
+        QTimer tick;
+        connect(&tick, &QTimer::timeout, &loop, [&] {
+            if (*done) {
+                loop.quit();
+                return;
+            }
+            if (!showDialogs)
+                return;
+            const uint64_t total = progress->bytesTotal.load();
+            const uint64_t got = progress->bytesDone.load();
+            dlg.setValue(total ? int(std::min<uint64_t>(999, got * 1000 / total)) : 0);
+            dlg.setLabelText(tr("Comparing file contents…\n%1 of %2 files · %3 read")
+                                 .arg(progress->filesDone.load())
+                                 .arg(progress->filesTotal.load())
+                                 .arg(formatSize(int64_t(got))));
+        });
+        connect(&dlg, &QProgressDialog::canceled, &loop, [&] { *cancel = true; });
+        tick.start(100);
+        loop.exec();
+        tick.stop();
+    }
+    worker.join();
+    if (out->cancelled) {
+        m_countLabel->setText(tr("Content check cancelled"));
+        return false;
+    }
+    auto res = std::make_shared<SearchResult>();
+    res->index = ix;
+    for (size_t g = 0; g < out->groups.size(); ++g) {
+        const auto &grp = out->groups[g];
+        for (uint32_t id : grp) {
+            res->ids.push_back(id);
+            res->group.push_back(uint32_t(g));
+            ++res->files;
+        }
+        res->extraCopyBytes += ix->entries[grp[0]].size * int64_t(grp.size() - 1);
+    }
+    res->groups = out->groups.size();
+    m_lastSubmitted = ~quint64(0); // a search still running must not replace this view
+    m_shownQuery.clear();
+    m_model->setResult(res);
+    m_contentView = true;
+    const QLocale loc;
+    QString text = tr("Content check: %1 identical files in %2 sets  ·  %3 in extra copies  ·  %4 read")
+                       .arg(loc.toString(qulonglong(res->files)), loc.toString(qulonglong(res->groups)),
+                            formatSize(res->extraCopyBytes), formatSize(int64_t(out->bytesRead)));
+    if (!out->unreadable.empty())
+        text += tr("  ·  %1 could not be read").arg(out->unreadable.size());
+    m_countLabel->setText(text);
+    QStringList bad;
+    for (size_t i = 0; i < out->unreadable.size() && i < 20; ++i)
+        bad << QString::fromStdString(out->unreadable[i]);
+    m_countLabel->setToolTip(bad.isEmpty() ? QString() : tr("Could not be read:\n%1").arg(bad.join(QLatin1Char('\n'))));
+    return true;
+}
+
 void MainWindow::search()
 {
+    m_contentView = false;
+    m_countLabel->setToolTip(QString());
     SearchOptions o;
     o.matchCase = m_case->isChecked();
     o.matchPath = m_path->isChecked();
@@ -247,7 +416,21 @@ void MainWindow::onFinished(quint64 id, SearchResultPtr result, const QString &e
                                   : tr("Indexing… each drive becomes searchable as soon as it is scanned"));
         return;
     }
+    if (result->groups > 0 || !result->group.empty()) {
+        QString text = tr("%1 duplicates in %2 sets").arg(loc.toString(qulonglong(result->ids.size())),
+                                                          loc.toString(qulonglong(result->groups)));
+        if (result->extraCopyBytes > 0)
+            text += tr("  ·  %1 in extra copies").arg(formatSize(result->extraCopyBytes));
+        text += tr("  ·  %1 ms  ·  Search → Find duplicates → Check by content to confirm")
+                    .arg(loc.toString(result->ms, 'f', 1));
+        if (!error.isEmpty())
+            text += QStringLiteral("  ·  ") + error;
+        m_countLabel->setText(text);
+        return;
+    }
     QString text = tr("%1 objects").arg(loc.toString(qulonglong(result->ids.size())));
+    if (result->pinned)
+        text += tr("  ·  %1 pinned").arg(loc.toString(qulonglong(result->pinned)));
     if (!result->ids.empty())
         text += tr("  (%1 files, %2 folders)").arg(loc.toString(qulonglong(result->files)),
                                                     loc.toString(qulonglong(result->folders)));
@@ -326,6 +509,14 @@ void MainWindow::contextMenu(const QPoint &pos)
         if (!rows.isEmpty())
             showInFolder(rows.first());
     });
+    menu.addSeparator();
+    bool allPinned = true;
+    for (int r : rows)
+        allPinned = allPinned && m_pins.contains(m_model->fullPath(r));
+    menu.addAction(allPinned ? tr("Un&pin") : tr("&Pin to top"), this, [this, rows] { togglePins(rows); })
+        ->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_D));
+    if (m_model->result() && !m_model->result()->group.empty() && !m_contentView)
+        menu.addAction(tr("Check duplicates by &content…"), this, &MainWindow::checkDuplicatesByContent);
     menu.addSeparator();
     menu.addAction(tr("Copy full &path"), this, [this, rows] {
         QStringList l;

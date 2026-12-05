@@ -25,6 +25,7 @@ set(CORE_SOURCES
   src/core/indexmanager.cpp
   src/core/searchcontroller.cpp
   src/core/crypto.cpp
+  src/core/duplicates.cpp
   third_party/monocypher/monocypher.c
 )
 if(WIN32)

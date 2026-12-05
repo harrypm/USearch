@@ -9,6 +9,8 @@
 //   ext:mp4;mkv  file:  folder:  size:>1mb  size:10kb..2mb  size:large
 //   dm:today  dm:2024  dm:2024-05  dm:>2024-01-01  dm:2024-01..2024-03
 //   path:  nopath:  case:  nocase:  regex:  exact:  parent:<folder>
+//   dupe:  dupe:name  dupe:size   only entries that have duplicates (default: same name and size)
+//   pinned:                       only pinned entries
 #pragma once
 
 #include "index.h"
@@ -39,6 +41,9 @@ struct MatchScratch {
 
 struct QueryNode;
 
+// What makes two entries duplicates (dupe: keyword).
+enum DupeFlags : uint8_t { kDupeName = 1, kDupeSize = 2 };
+
 class Query {
 public:
     Query();
@@ -46,12 +51,18 @@ public:
     static std::shared_ptr<const Query> parse(const QString &text, const SearchOptions &opt,
                                               QString *error = nullptr);
     bool matchesEverything() const;
+    // DupeFlags from a dupe: term (0 = not a duplicate search).
+    uint8_t dupeMode() const { return m_dupe; }
+    // True when the query has a pinned: term.
+    bool pinnedOnly() const { return m_pinnedOnly; }
     bool matches(const Index &ix, uint32_t i, MatchScratch &s) const;
     // Readable form of the parsed tree (used by tests).
     std::string describe() const;
 
 private:
     std::unique_ptr<QueryNode> m_root;
+    uint8_t m_dupe = 0;
+    bool m_pinnedOnly = false;
 };
 
 using QueryPtr = std::shared_ptr<const Query>;
