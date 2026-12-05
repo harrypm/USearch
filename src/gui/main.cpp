@@ -11,6 +11,8 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QIcon>
+#include <QLineEdit>
+#include <QTimer>
 
 int main(int argc, char **argv)
 {
@@ -35,7 +37,19 @@ int main(int argc, char **argv)
     p.addOptions({root, db, fresh});
     QCommandLineOption noElevate(QStringLiteral("no-elevate"), QStringLiteral("Do not restart as administrator even if set to."));
     p.addOption(noElevate);
+    QCommandLineOption search(QStringLiteral("search"), QStringLiteral("Start with this search typed in."), QStringLiteral("text"));
+    QCommandLineOption profile(QStringLiteral("profile"),
+                               QStringLiteral("Use separate settings and a separate saved index under this name."),
+                               QStringLiteral("name"));
+    QCommandLineOption shot(QStringLiteral("screenshot"),
+                            QStringLiteral("Save a picture of the window to this PNG once indexing is done, then quit (docs)."),
+                            QStringLiteral("file"));
+    QCommandLineOption shotDupes(QStringLiteral("screenshot-content-check"),
+                                 QStringLiteral("With --screenshot: run the duplicate content check first."));
+    p.addOptions({search, profile, shot, shotDupes});
     p.process(app);
+    if (p.isSet(profile) && !p.value(profile).trimmed().isEmpty())
+        QApplication::setApplicationName(QStringLiteral("USearch-") + p.value(profile).trimmed());
 
     if (alwaysRunAsAdmin() && !us::isElevated() && !p.isSet(noElevate)) {
         QStringList args = QCoreApplication::arguments().mid(1);
@@ -88,7 +102,30 @@ int main(int argc, char **argv)
     manager.start(cfg, loadSaved);
 
     MainWindow w(&manager);
+    if (p.isSet(search))
+        w.searchEdit()->setText(p.value(search));
     w.show();
+    if (p.isSet(shot)) {
+        // For the README: wait until the scan is done and the results are shown, then
+        // save the window (only its own pixels, nothing else on the screen) and quit.
+        const QString file = p.value(shot);
+        const bool check = p.isSet(shotDupes);
+        auto *poll = new QTimer(&w);
+        QObject::connect(poll, &QTimer::timeout, &w, [&w, &manager, poll, file, check] {
+            if (manager.state() != us::IndexManager::State::Idle || !manager.snapshot())
+                return;
+            poll->stop();
+            QTimer::singleShot(800, &w, [&w, file, check] {
+                if (check)
+                    w.runContentCheck(false);
+                QTimer::singleShot(300, &w, [&w, file] {
+                    w.grab().save(file);
+                    w.close();
+                });
+            });
+        });
+        poll->start(200);
+    }
     const int rc = app.exec();
     if (us::PrivacyConfig::load().forgetOnRestart)
         manager.forgetSaved(); // nothing may survive the session

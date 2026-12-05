@@ -1,64 +1,73 @@
-# USearch – Universal Search
+<p align="center">
+  <img src="assets/icons/usearch-256.png" alt="USearch" width="110">
+</p>
 
-Instant file name search for Windows, macOS and Linux, in the spirit of
-Everything, built on the design of [FSearch](https://github.com/cboxdoerfer/fsearch)
-with a Qt 6 interface.
+<h1 align="center">USearch — Universal Search</h1>
 
-**Searching never waits for the index.** Each index is a read-only snapshot.
-Rescans and live updates build a new snapshot in the background and swap it in
-when it is ready, so you keep searching the previous one in the meantime.
+<p align="center">
+  Instant file name search for Windows, macOS and Linux. Searching never waits for the index.
+</p>
 
-## Features
+<p align="center">
+  <a href="http://192.168.8.160:3030/harrypm/USearch/releases"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.0-blue"></a>
+  <img alt="Platforms" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-blue">
+  <a href="#license"><img alt="License: GPL-2.0-or-later" src="https://img.shields.io/badge/license-GPL--2.0--or--later-lightgrey"></a>
+</p>
 
-- Results update as you type. Searches are spread over all CPU cores: a
-  1.1 million entry index answers in a few milliseconds.
-- Live updates without a full rescan:
-  - Windows: NTFS change journal (when run as administrator) or folder
-    change notifications.
-  - Linux: inotify.
-  - macOS: FSEvents.
-- Windows, run as administrator: whole NTFS drives are read straight from the
-  master file table, like Everything. Without admin rights USearch walks the
-  folders on several threads instead.
-- The index is saved on exit, so search works right away at the next start
-  while a fresh scan runs.
-- FSearch/Everything-style query syntax (Help → Search syntax).
-- Sort by name, path, size or date. Open, show in folder, copy paths, and drag
-  results into other apps.
-- Optional "forget on restart" mode, or a KeePass-style encrypted index file (master password
-  and/or key file).
-- Dark theme by default (View → Theme: Dark, Light or System).
-- `usearch-cli` gives the same engine on the command line.
+<p align="center">
+  <a href="http://192.168.8.160:3030/harrypm/USearch/releases"><b>Download</b></a> ·
+  <a href="#install">Install</a> ·
+  <a href="#search-syntax">Search syntax</a> ·
+  <a href="#pins-and-duplicates">Pins and duplicates</a> ·
+  <a href="#privacy">Privacy</a> ·
+  <a href="docs/building.md">Building</a>
+</p>
 
-## Privacy and the saved index
+<p align="center">
+  <img src="docs/images/usearch-main.png" alt="USearch: every file and folder listed by name, two pinned items on top" width="900">
+</p>
 
-An index is a map of everything on your drives, so Settings → Privacy & security offers:
+---
 
-- **Default:** the index is saved on exit and loaded at the next start, so search works straight away.
-- **Forget the index on every restart:** the index is kept in memory only. It is never written to
-  disk, and any saved copy is overwritten and deleted at start and exit. Every start, and every
-  reboot, scans from scratch.
-- **Encrypt the saved index (KeePass-style):** set a master password and, optionally, a key file
-  (Create… makes one). USearch asks you to unlock it at startup. File → Lock index
-  (Ctrl+Shift+L) clears the index from memory until you unlock it again. If you don't unlock,
-  "Scan without it" builds a fresh index and saves nothing that session.
+USearch is in the spirit of Everything and built on the design of [FSearch](https://github.com/cboxdoerfer/fsearch), with a Qt 6 interface. Each index is a read-only snapshot: rescans and live updates build a new one in the background and swap it in, so you keep searching while the index updates.
 
-How the encryption works:
-- Key: composite key = BLAKE2b(BLAKE2b(password) ‖ BLAKE2b(key file)), stretched with Argon2id
-  (128 MiB, 4 passes, random salt).
-- Data: encrypted with XChaCha20-Poly1305 in 1 MiB chunks, with a fresh nonce on every save.
-  The header goes into every chunk's authentication check and the last chunk is marked, so a
-  wrong key, tampering or a cut-off file is detected rather than read.
-- Implementation: [Monocypher](https://monocypher.org) 4.0.2, vendored in `third_party/`. Its
-  Argon2id is checked against the RFC 9106 test vector.
-- `usearch-cli` opens an encrypted index with `--password-stdin` and/or `--key-file`.
+## What it does
+- Results as you type, spread over all CPU cores (4.3 million entries: about 25 ms per search)
+- Windows as administrator: whole NTFS drives read straight from the master file table (2 million entries in under 4 s); otherwise a parallel folder walk
+- Live updates without a rescan: NTFS change journal or folder notifications (Windows), inotify (Linux), FSEvents (macOS)
+- Each drive becomes searchable as soon as it is scanned; the index is saved and loads at the next start in a fraction of a second
+- Everything/FSearch-style query language: `ext:`, `size:`, `dm:`, `file:`, `folder:`, `parent:`, wildcards, regex, AND / OR / NOT
+- Pinned favourites at the top of the results
+- Duplicate finder (`dupe:`) with a content check
+- Optional privacy modes: forget the index on every restart, or a KeePass-style encrypted index
+- Dark theme by default (Light and System in View → Theme)
+- `usearch-cli`: the same engine in a terminal
 
-Limits: overwriting a file before deleting it is best effort. SSD wear levelling and file
-system snapshots can keep old blocks, so turn encryption or forgetting on *before* the first
-scan you care about.
+## Install
+Download for your platform from the [latest release](http://192.168.8.160:3030/harrypm/USearch/releases). Every release lists `SHA256SUMS.txt` for checking the files.
 
-## Search syntax
+| Platform | Download | How |
+|---|---|---|
+| Windows | `usearch_X.Y.Z_windows_x86_64_setup.exe` | Setup for your account (no admin), Start menu entry, uninstall in Settings → Apps |
+| Windows (portable) | `usearch_X.Y.Z_windows_x86_64_portable.zip` | Unzip anywhere, run `usearch.exe` |
+| Linux (Debian / Ubuntu) | `usearch_X.Y.Z_linux_amd64.deb`, `…_arm64.deb` | `sudo apt install ./usearch_X.Y.Z_linux_amd64.deb` |
+| Linux (any) | `usearch_X.Y.Z_linux_x86_64.AppImage`, `…_aarch64.AppImage` | `chmod +x`, then run it |
+| macOS Apple silicon | `usearch_X.Y.Z_macos_arm64.app.zip` | Unzip, move USearch.app to Applications |
+| macOS Intel | `usearch_X.Y.Z_macos_x86_64.app.zip` | |
+| macOS (both) | `usearch_X.Y.Z_macos_universal.app.zip` | One app for Intel and Apple silicon |
 
+macOS builds are unsigned: the first time, right-click USearch.app → Open.
+
+On Windows, **File → Always run as administrator** (or the ⚡ button in the status bar) switches on fast NTFS indexing.
+
+## Searching
+Type in the box: results update with every key. Enter opens the selected file, Ctrl+Enter shows it in its folder, Ctrl+C copies paths, and you can drag results into other apps. Click a column header to sort by name, path, size or date.
+
+<p align="center">
+  <img src="docs/images/usearch-search.png" alt="Searching ext:tbc;flac size:>5mb: eight capture and music files" width="900">
+</p>
+
+### Search syntax
 | Query | Matches |
 |---|---|
 | `foo bar` | names containing both |
@@ -74,51 +83,49 @@ scan you care about.
 | `dm:today`, `dm:2024-05`, `dm:>2024-01-01`, `dm:2023..2024` | date modified |
 | `parent:C:\Users` | direct children of a folder |
 | `case:` `path:` `regex:` `exact:` | per-term modifiers, e.g. `regex:"^\d+\.txt$"` |
+| `pinned:` | only pinned items |
+| `dupe:`, `dupe:name`, `dupe:size` | only items that have duplicates |
+
+Help → Search syntax shows the same table in the app.
+
+## Pins and duplicates
+**Pins.** Ctrl+D (or right-click → Pin to top) pins the selected files and folders. Pinned items that match the search are listed first, in bold; with an empty search, all of them are. `pinned:` lists only them, and Search → Unpin all clears them.
+
+**Duplicates.** Search → Find duplicates, or type:
+- `dupe:` — same name and size
+- `dupe:name` — same name
+- `dupe:size` — same size (files only)
+
+Combine it with anything else, e.g. `dupe:size size:>100mb` or `dupe: ext:jpg`. Each set of duplicates stays together, every other set is shaded, and the status bar shows how much space the extra copies take. **Check duplicates by content** (Search menu or right-click) then reads the candidates and keeps only files that are byte-for-byte identical. It hashes the first 64 KiB of each file, and the whole file only when the starts match.
+
+<p align="center">
+  <img src="docs/images/usearch-duplicates.png" alt="dupe: after the content check: seven identical files in three sets" width="900">
+</p>
+
+The screenshots use made-up files from `tools/make_demo_data.py`.
+
+## Privacy
+An index maps everything on your drives. **Settings → Privacy & security**:
+- **Default:** the index is saved on exit and loaded at the next start.
+- **Forget the index on every restart:** the index lives in memory only. Any saved copy is overwritten and deleted at start and exit, and every start scans from scratch.
+- **Encrypt the saved index (KeePass-style):** a master password and/or a key file (Create… makes one). USearch asks to unlock it at startup; File → Lock index (Ctrl+Shift+L) clears it from memory. **Strength** sets how hard the password is to guess: Fast (Argon2id 32 MiB × 3), Standard (128 MiB × 4) or Strong (512 MiB × 6). Changing it asks for the password again.
+
+Encryption: composite key BLAKE2b(BLAKE2b(password) ‖ BLAKE2b(key file)), Argon2id with a random salt, XChaCha20-Poly1305 in 1 MiB chunks, using [Monocypher](https://monocypher.org) 4.0.2 (in `third_party/`). A wrong key, tampering or a cut-off file is detected, not read.
+
+Overwriting a file before deleting it is best effort: SSDs and file system snapshots can keep old blocks, so turn encryption or forgetting on *before* the first scan you care about.
 
 ## Command line
-
 ```
+usearch --root D:\Captures --search "ext:tbc"    # GUI on one folder, with a search typed in
+usearch --profile work                           # separate settings and saved index
+usearch-cli "report ext:pdf"                     # uses the GUI's settings and saved index
 usearch-cli --root ~/Music "*.flac size:>50mb"
 usearch-cli --sort size --desc --limit 20 "file: dm:thisyear"
-usearch-cli "report ext:pdf"        # uses the GUI's settings and saved index
+usearch-cli --stats "dupe:size size:>100mb"      # duplicate sets, blank line between sets
 ```
-
-`usearch --root <folder>` starts the GUI on a folder without changing the saved settings.
 
 ## Building
-
-Requires Qt 6.4 or newer, CMake 3.19 or newer, and a C++17 compiler.
-
-```
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-ctest --test-dir build --output-on-failure
-```
-
-- **Windows (MSYS2 UCRT64):**
-  `pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,qt6-base}`, or run `build-ucrt64.sh test`.
-- **Debian/Ubuntu:** `apt install cmake ninja-build g++ qt6-base-dev qt6-qpa-plugins libgl1-mesa-dev`
-- **macOS:** Qt from the Qt installer, Homebrew (`brew install qt`) or
-  `pip install aqtinstall && aqt install-qt mac desktop 6.8.3 clang_64`. Pass
-  `-DCMAKE_PREFIX_PATH=<qt>/6.8.3/macos`.
-
-The NTFS master file table test (`tst_ntfs`) runs only in an elevated
-(administrator) shell and is skipped otherwise.
-
-## How it works
-
-| Part | File |
-|---|---|
-| Flat entry array with parent links and one name pool; name-sorted order is built once per snapshot | `src/core/index.*` |
-| Parallel folder walk | `src/core/scanner.*` |
-| Direct NTFS master file table reader | `src/core/ntfs_mft.*` |
-| "This folder changed" requests become a new snapshot that copies everything else | `src/core/update.*` |
-| Watchers | `src/core/watcher_win.cpp`, `watcher_linux.cpp`, `watcher_mac.cpp` |
-| Background worker: load, scan, update, swap, save | `src/core/indexmanager.*` |
-| Query parser and matcher, parallel search and sort | `src/core/query.*`, `src/core/search.*` |
+Qt 6.4 or newer, CMake 3.19 or newer and a C++17 compiler. See [docs/building.md](docs/building.md) for each platform, the tests, how it works inside, and how releases are made.
 
 ## License
-
-GPL-2.0-or-later, the same as FSearch. See [LICENSE](LICENSE).
-USearch is an independent C++/Qt implementation of FSearch's design. It
-contains no FSearch source code.
+GPL-2.0-or-later, the same as FSearch. See [LICENSE](LICENSE). USearch is an independent C++/Qt implementation of FSearch's design and contains no FSearch source code.
