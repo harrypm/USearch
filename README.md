@@ -25,7 +25,37 @@ when it is ready, so you keep searching the previous one in the meantime.
 - FSearch/Everything-style query syntax (Help → Search syntax).
 - Sort by name, path, size or date. Open, show in folder, copy paths, and drag
   results into other apps.
+- Optional "forget on restart" mode, or a KeePass-style encrypted index file (master password
+  and/or key file).
+- Dark theme by default (View → Theme: Dark, Light or System).
 - `usearch-cli` gives the same engine on the command line.
+
+## Privacy and the saved index
+
+An index is a map of everything on your drives, so Settings → Privacy & security offers:
+
+- **Default:** the index is saved on exit and loaded at the next start, so search works straight away.
+- **Forget the index on every restart:** the index is kept in memory only. It is never written to
+  disk, and any saved copy is overwritten and deleted at start and exit. Every start, and every
+  reboot, scans from scratch.
+- **Encrypt the saved index (KeePass-style):** set a master password and, optionally, a key file
+  (Create… makes one). USearch asks you to unlock it at startup. File → Lock index
+  (Ctrl+Shift+L) clears the index from memory until you unlock it again. If you don't unlock,
+  "Scan without it" builds a fresh index and saves nothing that session.
+
+How the encryption works:
+- Key: composite key = BLAKE2b(BLAKE2b(password) ‖ BLAKE2b(key file)), stretched with Argon2id
+  (128 MiB, 4 passes, random salt).
+- Data: encrypted with XChaCha20-Poly1305 in 1 MiB chunks, with a fresh nonce on every save.
+  The header goes into every chunk's authentication check and the last chunk is marked, so a
+  wrong key, tampering or a cut-off file is detected rather than read.
+- Implementation: [Monocypher](https://monocypher.org) 4.0.2, vendored in `third_party/`. Its
+  Argon2id is checked against the RFC 9106 test vector.
+- `usearch-cli` opens an encrypted index with `--password-stdin` and/or `--key-file`.
+
+Limits: overwriting a file before deleting it is best effort. SSD wear levelling and file
+system snapshots can keep old blocks, so turn encryption or forgetting on *before* the first
+scan you care about.
 
 ## Search syntax
 

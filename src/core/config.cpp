@@ -109,6 +109,24 @@ std::vector<std::string> IndexConfig::nativeRoots() const
     return out;
 }
 
+PrivacyConfig PrivacyConfig::load()
+{
+    QSettings s;
+    PrivacyConfig p;
+    p.forgetOnRestart = s.value(QStringLiteral("privacy/forgetOnRestart"), false).toBool();
+    p.encrypt = s.value(QStringLiteral("privacy/encrypt"), false).toBool();
+    p.keyFile = s.value(QStringLiteral("privacy/keyFile")).toString();
+    return p;
+}
+
+void PrivacyConfig::save() const
+{
+    QSettings s;
+    s.setValue(QStringLiteral("privacy/forgetOnRestart"), forgetOnRestart);
+    s.setValue(QStringLiteral("privacy/encrypt"), encrypt);
+    s.setValue(QStringLiteral("privacy/keyFile"), keyFile);
+}
+
 QString defaultDatabasePath()
 {
     QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);

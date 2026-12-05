@@ -5,3 +5,4 @@ build*/
 /build-ucrt-configure.log
 *.usdb
 bench-mft.log
+/build-ucrt-deploy.log

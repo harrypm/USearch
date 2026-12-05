@@ -5,6 +5,7 @@
 #include "core/platform.h"
 #include "elevate.h"
 #include "resultmodel.h"
+#include "securitydialogs.h"
 #include "settingsdialog.h"
 #include "theme.h"
 
@@ -107,6 +108,10 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     always->setChecked(alwaysRunAsAdmin());
     connect(always, &QAction::toggled, this, [](bool on) { setAlwaysRunAsAdmin(on); });
 #endif
+    file->addSeparator();
+    m_lockAction = file->addAction(tr("&Lock index"), this, &MainWindow::lockIndex);
+    m_lockAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_L));
+    updateLockAction();
     file->addSeparator();
     QAction *quit = file->addAction(tr("&Quit"), this, &QWidget::close);
     quit->setShortcut(QKeySequence::Quit);
@@ -391,12 +396,77 @@ void MainWindow::openSettings()
     const QString w = m_manager->watcherText();
     if (!w.isEmpty())
         status += (status.isEmpty() ? QString() : QStringLiteral("\n")) + tr("Live updates: %1").arg(w);
-    SettingsDialog d(m_manager->config(), status, this);
+    const PrivacyConfig oldPrivacy = PrivacyConfig::load();
+    SettingsDialog d(m_manager->config(), oldPrivacy, status, this);
     if (d.exec() != QDialog::Accepted)
         return;
+    const IndexConfig old = m_manager->config();
     const IndexConfig c = d.config();
     c.save();
-    m_manager->setConfig(c);
+    if (c.fingerprint() != old.fingerprint() || c.watch != old.watch || c.useNtfsMft != old.useNtfsMft
+        || c.rescanMinutes != old.rescanMinutes)
+        m_manager->setConfig(c);
+    applyPrivacy(oldPrivacy, d.privacy(), d.changePasswordRequested());
+}
+
+void MainWindow::applyPrivacy(const PrivacyConfig &oldP, PrivacyConfig p, bool changePassword)
+{
+    if (p.forgetOnRestart) {
+        m_manager->setPersistence(IndexManager::Persistence::None); // shreds the saved file
+        m_manager->setMasterKey(nullptr);
+        p.encrypt = false;
+    } else if (p.encrypt) {
+        const bool needKey = !oldP.encrypt || oldP.forgetOnRestart || changePassword || !m_manager->masterKey();
+        if (needKey) {
+            SetPasswordDialog pd(p.keyFile, this);
+            if (pd.exec() != QDialog::Accepted || !pd.key()) {
+                p.encrypt = oldP.encrypt && !oldP.forgetOnRestart && m_manager->masterKey();
+                if (!p.encrypt)
+                    m_manager->setPersistence(IndexManager::Persistence::Plain);
+                p.save();
+                updateLockAction();
+                return;
+            }
+            p.keyFile = pd.keyFile();
+            m_manager->setMasterKey(pd.key());
+        }
+        m_manager->setPersistence(IndexManager::Persistence::Encrypted);
+        m_manager->saveNow(); // replace the file in its encrypted form right away
+    } else {
+        m_manager->setMasterKey(nullptr);
+        m_manager->setPersistence(IndexManager::Persistence::Plain);
+        m_manager->saveNow();
+    }
+    p.save();
+    updateLockAction();
+}
+
+void MainWindow::updateLockAction()
+{
+    const PrivacyConfig p = PrivacyConfig::load();
+    m_lockAction->setVisible(p.encrypt && !p.forgetOnRestart);
+}
+
+void MainWindow::lockIndex()
+{
+    m_manager->lock();
+    m_model->setResult(nullptr);
+    m_countLabel->setText(tr("Locked"));
+    for (;;) {
+        const PrivacyConfig p = PrivacyConfig::load();
+        UnlockDialog d(m_manager->databasePath(), p.keyFile, this);
+        if (d.exec() != QDialog::Accepted) {
+            close(); // like KeePass: closing the unlock prompt quits
+            return;
+        }
+        PrivacyConfig np = p;
+        np.keyFile = d.keyFile();
+        np.save();
+        m_manager->setMasterKey(d.key()); // null when skipped: nothing is saved this session
+        m_manager->start(m_manager->config(), !d.skipped());
+        break;
+    }
+    search();
 }
 
 void MainWindow::showSyntax()

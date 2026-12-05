@@ -9,13 +9,17 @@
 class QCheckBox;
 class QLineEdit;
 class QListWidget;
+class QPushButton;
 class QSpinBox;
 
 class SettingsDialog : public QDialog {
     Q_OBJECT
 public:
-    SettingsDialog(const us::IndexConfig &config, const QString &status, QWidget *parent = nullptr);
+    SettingsDialog(const us::IndexConfig &config, const us::PrivacyConfig &privacy, const QString &status,
+                   QWidget *parent = nullptr);
     us::IndexConfig config() const;
+    us::PrivacyConfig privacy() const;
+    bool changePasswordRequested() const { return m_changePasswordRequested; }
 
 private:
     QListWidget *m_roots;
@@ -25,4 +29,9 @@ private:
     QCheckBox *m_mft;
     QCheckBox *m_watch;
     QSpinBox *m_rescan;
+    QCheckBox *m_forget;
+    QCheckBox *m_encrypt;
+    QPushButton *m_changePw;
+    us::PrivacyConfig m_privacy;
+    bool m_changePasswordRequested = false;
 };

@@ -5,6 +5,7 @@
 #include "core/platform.h"
 #include "elevate.h"
 #include "mainwindow.h"
+#include "securitydialogs.h"
 #include "theme.h"
 
 #include <QApplication>
@@ -54,9 +55,42 @@ int main(int argc, char **argv)
         manager.setDatabasePath(p.value(db));
     else
         manager.setDatabasePath(us::defaultDatabasePath());
-    manager.start(cfg, !p.isSet(fresh));
+
+    // Privacy: forget-on-restart, or a KeePass-style unlock before anything loads.
+    us::PrivacyConfig privacy = us::PrivacyConfig::load();
+    bool loadSaved = !p.isSet(fresh);
+    if (privacy.forgetOnRestart) {
+        manager.setPersistence(us::IndexManager::Persistence::None); // shreds leftovers
+        loadSaved = false;
+    } else if (privacy.encrypt) {
+        manager.setPersistence(us::IndexManager::Persistence::Encrypted);
+        if (us::isEncryptedIndexFile(manager.databasePath())) {
+            UnlockDialog d(manager.databasePath(), privacy.keyFile);
+            if (d.exec() != QDialog::Accepted)
+                return 0;
+            privacy.keyFile = d.keyFile();
+            privacy.save();
+            manager.setMasterKey(d.key());
+            loadSaved = loadSaved && !d.skipped();
+        } else {
+            // Encryption is on but there is no encrypted file yet (first run, or it was
+            // forgotten): choose the password the new file will use.
+            SetPasswordDialog d(privacy.keyFile);
+            d.setWindowTitle(QObject::tr("Master password for the new encrypted index"));
+            if (d.exec() == QDialog::Accepted) {
+                privacy.keyFile = d.keyFile();
+                privacy.save();
+                manager.setMasterKey(d.key());
+            }
+            loadSaved = false;
+        }
+    }
+    manager.start(cfg, loadSaved);
 
     MainWindow w(&manager);
     w.show();
-    return app.exec();
+    const int rc = app.exec();
+    if (us::PrivacyConfig::load().forgetOnRestart)
+        manager.forgetSaved(); // nothing may survive the session
+    return rc;
 }

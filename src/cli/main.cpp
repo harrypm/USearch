@@ -5,6 +5,7 @@
 //   usearch-cli --root ~/Music "*.flac size:>50mb"
 //   usearch-cli "report ext:pdf"           (uses the GUI's settings and saved index)
 #include "core/config.h"
+#include "core/crypto.h"
 #include "core/database.h"
 #include "core/indexmanager.h"
 #include "core/query.h"
@@ -17,6 +18,9 @@
 #include <QElapsedTimer>
 
 #include <cstdio>
+#include <cstring>
+
+#include <QFile>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -52,8 +56,10 @@ int main(int argc, char **argv)
     QCommandLineOption limit(QStringLiteral("limit"), QStringLiteral("Print at most N results."), QStringLiteral("N"), QStringLiteral("0"));
     QCommandLineOption count(QStringLiteral("count"), QStringLiteral("Print only the number of results."));
     QCommandLineOption stats(QStringLiteral("stats"), QStringLiteral("Print index and timing details to stderr."));
+    QCommandLineOption pwStdin(QStringLiteral("password-stdin"), QStringLiteral("Read the master password for an encrypted index from the first line of stdin."));
+    QCommandLineOption keyFile(QStringLiteral("key-file"), QStringLiteral("Key file for an encrypted index."), QStringLiteral("file"));
     QCommandLineOption benchUpdate(QStringLiteral("bench-update"), QStringLiteral("Time one live update (re-reading the first root folder) and exit."));
-    p.addOptions({root, exclude, excludeName, db, rescan, noMft, matchCase, matchPath, regex, sort, desc, limit, count, stats, benchUpdate});
+    p.addOptions({root, exclude, excludeName, db, rescan, noMft, matchCase, matchPath, regex, sort, desc, limit, count, stats, benchUpdate, pwStdin, keyFile});
     p.addPositionalArgument(QStringLiteral("query"), QStringLiteral("Search text (all arguments are joined)."));
     p.process(app);
 
@@ -81,9 +87,36 @@ int main(int argc, char **argv)
     timer.start();
     IndexPtr ix;
     QString loadNote;
+    MasterKeyPtr masterKey;
+    if (!dbPath.isEmpty() && isEncryptedIndexFile(dbPath) && (p.isSet(pwStdin) || p.isSet(keyFile))) {
+        QByteArray pw;
+        if (p.isSet(pwStdin)) {
+            char buf[1024] = {0};
+            if (std::fgets(buf, sizeof(buf), stdin))
+                pw = QByteArray(buf).trimmed();
+            std::memset(buf, 0, sizeof(buf));
+        }
+        QByteArray kf;
+        if (p.isSet(keyFile)) {
+            QFile f(p.value(keyFile));
+            if (!f.open(QIODevice::ReadOnly)) {
+                std::fputs("cannot read key file\n", stderr);
+                return 2;
+            }
+            kf = f.readAll();
+        }
+        QString kerr;
+        masterKey = deriveMasterKey(pw, kf, dbPath, &kerr);
+        wipe(pw);
+        wipe(kf);
+        if (!masterKey || !verifyMasterKey(dbPath, *masterKey)) {
+            std::fputs("wrong password or key file\n", stderr);
+            return 3;
+        }
+    }
     if (!dbPath.isEmpty() && !p.isSet(rescan)) {
         QString err;
-        ix = loadIndex(dbPath, cfg.fingerprint(), &err);
+        ix = loadIndex(dbPath, cfg.fingerprint(), &err, masterKey.get());
         loadNote = ix ? QStringLiteral("loaded %1").arg(dbPath) : QStringLiteral("not loaded (%1)").arg(err);
     }
     if (!ix) {

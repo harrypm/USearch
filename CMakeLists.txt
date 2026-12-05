@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(USearch VERSION 0.1.0 LANGUAGES CXX)
+project(USearch VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -24,6 +24,8 @@ set(CORE_SOURCES
   src/core/database.cpp
   src/core/indexmanager.cpp
   src/core/searchcontroller.cpp
+  src/core/crypto.cpp
+  third_party/monocypher/monocypher.c
 )
 if(WIN32)
   list(APPEND CORE_SOURCES src/core/ntfs_mft.cpp src/core/watcher_win.cpp)
@@ -36,7 +38,7 @@ else()
 endif()
 
 add_library(usearch_core STATIC ${CORE_SOURCES})
-target_include_directories(usearch_core PUBLIC src)
+target_include_directories(usearch_core PUBLIC src PRIVATE third_party/monocypher)
 target_link_libraries(usearch_core PUBLIC Qt6::Core Threads::Threads)
 target_compile_definitions(usearch_core PUBLIC USEARCH_VERSION="${PROJECT_VERSION}")
 if(WIN32)
@@ -67,6 +69,7 @@ add_executable(usearch WIN32 MACOSX_BUNDLE
   src/gui/settingsdialog.cpp
   src/gui/theme.cpp
   src/gui/elevate.cpp
+  src/gui/securitydialogs.cpp
 )
 target_link_libraries(usearch PRIVATE usearch_core Qt6::Widgets)
 qt_add_resources(usearch "usearch_icons" PREFIX "/" BASE assets FILES

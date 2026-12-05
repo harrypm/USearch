@@ -190,13 +190,69 @@ void IndexManager::restartWatcher(const std::vector<std::string> &journalRoots)
 
 void IndexManager::saveIfDirty()
 {
-    if (m_dbPath.isEmpty() || !m_dirty.exchange(false))
+    const Persistence mode = m_persistence.load();
+    if (m_dbPath.isEmpty() || mode == Persistence::None || !m_dirty.exchange(false))
         return;
     IndexPtr ix = snapshot();
     IndexConfig cfg = config();
+    MasterKeyPtr key = masterKey();
+    if (mode == Persistence::Encrypted && !key)
+        return; // locked: keep the existing encrypted file as it is
     if (ix)
-        saveIndex(*ix, m_dbPath, cfg.fingerprint());
+        saveIndex(*ix, m_dbPath, cfg.fingerprint(), nullptr,
+                  mode == Persistence::Encrypted ? key.get() : nullptr);
     m_lastSave = Clock::now();
+}
+
+void IndexManager::setPersistence(Persistence p)
+{
+    m_persistence = p;
+    if (p == Persistence::None)
+        forgetSaved();
+    else
+        m_dirty = true; // rewrite in the new form at the next save
+}
+
+void IndexManager::setMasterKey(MasterKeyPtr key)
+{
+    std::lock_guard<std::mutex> l(m_mutex);
+    m_key = std::move(key);
+}
+
+MasterKeyPtr IndexManager::masterKey() const
+{
+    std::lock_guard<std::mutex> l(m_mutex);
+    return m_key;
+}
+
+void IndexManager::forgetSaved()
+{
+    if (!m_dbPath.isEmpty())
+        shredFile(m_dbPath);
+}
+
+void IndexManager::lock()
+{
+    saveIfDirty();
+    {
+        std::lock_guard<std::mutex> l(m_mutex);
+        m_cancel = true;
+        m_fullPending = false;
+        m_loadPending = false;
+        m_pendingRefresh.clear();
+    }
+    waitIdle(60000);
+    m_watcher->stop();
+    {
+        std::lock_guard<std::mutex> l(m_mutex);
+        m_index.reset();
+        m_key.reset();
+        m_status = tr("Locked");
+    }
+    m_dirty = false;
+    m_state = State::Locked;
+    emit indexChanged();
+    emit statusChanged(tr("Locked"));
 }
 
 void IndexManager::saveNow()
@@ -216,10 +272,14 @@ void IndexManager::run()
         if (m_loadPending) {
             m_loadPending = false;
             const IndexConfig cfg = m_config;
+            const MasterKeyPtr keyCopy = m_key;
             lk.unlock();
             setState(State::Loading, tr("Loading saved index…"));
             QString err;
-            std::shared_ptr<Index> ix = loadIndex(m_dbPath, cfg.fingerprint(), &err);
+            const MasterKeyPtr &key = keyCopy;
+            std::shared_ptr<Index> ix;
+            if (m_persistence.load() != Persistence::None)
+                ix = loadIndex(m_dbPath, cfg.fingerprint(), &err, key.get());
             if (ix) {
                 publish(std::move(ix));
                 m_dirty = false;

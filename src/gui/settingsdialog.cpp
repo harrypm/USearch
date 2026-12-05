@@ -42,8 +42,9 @@ static QWidget *folderList(QListWidget *list, const QStringList &items, QWidget 
     return w;
 }
 
-SettingsDialog::SettingsDialog(const IndexConfig &c, const QString &status, QWidget *parent)
+SettingsDialog::SettingsDialog(const IndexConfig &c, const PrivacyConfig &p, const QString &status, QWidget *parent)
     : QDialog(parent)
+    , m_privacy(p)
 {
     setWindowTitle(tr("USearch settings"));
     auto *v = new QVBoxLayout(this);
@@ -92,6 +93,31 @@ SettingsDialog::SettingsDialog(const IndexConfig &c, const QString &status, QWid
     of->addRow(tr("Full rescan every:"), m_rescan);
     v->addWidget(opt);
 
+    auto *priv = new QGroupBox(tr("Privacy && security"), this);
+    auto *pv = new QVBoxLayout(priv);
+    m_forget = new QCheckBox(tr("Forget the index on every restart (never save it to disk)"), priv);
+    m_forget->setToolTip(tr("The index lives only in memory. Any saved index is overwritten and deleted. "
+                            "Every start (and every reboot) scans from scratch."));
+    m_forget->setChecked(p.forgetOnRestart);
+    m_encrypt = new QCheckBox(tr("Encrypt the saved index with a master password (KeePass-style)"), priv);
+    m_encrypt->setToolTip(tr("Argon2id key derivation + XChaCha20-Poly1305. You are asked to unlock it at startup."));
+    m_encrypt->setChecked(p.encrypt);
+    m_changePw = new QPushButton(tr("Change master password…"), priv);
+    auto *pwRow = new QHBoxLayout;
+    pwRow->addWidget(m_encrypt, 1);
+    pwRow->addWidget(m_changePw);
+    pv->addWidget(m_forget);
+    pv->addLayout(pwRow);
+    auto syncPrivacy = [this] {
+        m_encrypt->setEnabled(!m_forget->isChecked());
+        m_changePw->setEnabled(!m_forget->isChecked() && m_encrypt->isChecked());
+    };
+    connect(m_forget, &QCheckBox::toggled, this, syncPrivacy);
+    connect(m_encrypt, &QCheckBox::toggled, this, syncPrivacy);
+    connect(m_changePw, &QPushButton::clicked, this, [this] { m_changePasswordRequested = true; accept(); });
+    syncPrivacy();
+    v->addWidget(priv);
+
     if (!status.isEmpty()) {
         auto *info = new QLabel(status, this);
         info->setWordWrap(true);
@@ -104,7 +130,7 @@ SettingsDialog::SettingsDialog(const IndexConfig &c, const QString &status, QWid
     connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
     v->addWidget(bb);
-    resize(620, 560);
+    resize(640, 640);
 }
 
 IndexConfig SettingsDialog::config() const
@@ -120,4 +146,12 @@ IndexConfig SettingsDialog::config() const
     c.watch = m_watch->isChecked();
     c.rescanMinutes = m_rescan->value();
     return c;
+}
+
+PrivacyConfig SettingsDialog::privacy() const
+{
+    PrivacyConfig p = m_privacy;
+    p.forgetOnRestart = m_forget->isChecked();
+    p.encrypt = m_encrypt->isChecked() && !p.forgetOnRestart;
+    return p;
 }

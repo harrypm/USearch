@@ -7,6 +7,7 @@
 #pragma once
 
 #include "config.h"
+#include "crypto.h"
 #include "index.h"
 #include "update.h"
 
@@ -28,7 +29,10 @@ class Watcher;
 class IndexManager : public QObject {
     Q_OBJECT
 public:
-    enum class State { Idle, Loading, Scanning, Updating };
+    enum class State { Idle, Loading, Scanning, Updating, Locked };
+    // Plain: saved index file. Encrypted: saved only with a master key.
+    // None: never saved; any saved file is shredded.
+    enum class Persistence { Plain, Encrypted, None };
 
     explicit IndexManager(QObject *parent = nullptr);
     ~IndexManager() override;
@@ -36,6 +40,16 @@ public:
     // Empty path = do not load or save an index file.
     void setDatabasePath(const QString &path);
     QString databasePath() const { return m_dbPath; }
+    void setPersistence(Persistence p);
+    Persistence persistence() const { return m_persistence.load(); }
+    // Key for the encrypted index (null = locked: nothing is loaded or saved).
+    void setMasterKey(MasterKeyPtr key);
+    MasterKeyPtr masterKey() const;
+    // Saves (if allowed), then drops the index from memory and stops watching.
+    // start() again (after setMasterKey) to unlock.
+    void lock();
+    // Shreds the saved index file.
+    void forgetSaved();
     // How long to gather change events before applying them (default 1000 ms).
     void setUpdateDelay(int ms) { m_debounceMs = ms; }
 
@@ -87,6 +101,8 @@ private:
     QString m_notes;
     uint64_t m_configGen = 0;
 
+    MasterKeyPtr m_key;
+    std::atomic<Persistence> m_persistence{Persistence::Plain};
     std::atomic<bool> m_cancel{false};
     std::atomic<State> m_state{State::Idle};
     std::atomic<bool> m_dirty{false};

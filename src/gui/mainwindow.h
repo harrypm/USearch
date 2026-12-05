@@ -38,6 +38,9 @@ private:
     void contextMenu(const QPoint &pos);
     void openSettings();
     void restartAsAdmin();
+    void applyPrivacy(const us::PrivacyConfig &oldP, us::PrivacyConfig p, bool changePassword);
+    void updateLockAction();
+    void lockIndex();
     void showSyntax();
     void showAbout();
     QList<int> selectedRows() const;
@@ -53,6 +56,7 @@ private:
     QAction *m_case;
     QAction *m_path;
     QAction *m_regex;
+    QAction *m_lockAction = nullptr;
     quint64 m_lastSubmitted = 0;
     quint64 m_lastFinished = 0;
     QString m_submittedQuery;

@@ -30,6 +30,15 @@ struct IndexConfig {
     std::vector<std::string> nativeRoots() const;
 };
 
+// How the index is kept between runs (QSettings "privacy/...").
+struct PrivacyConfig {
+    bool forgetOnRestart = false; // never save; delete any saved index at start and exit
+    bool encrypt = false;         // KeePass-style encrypted index file
+    QString keyFile;              // optional key file remembered for the unlock prompt
+    static PrivacyConfig load();
+    void save() const;
+};
+
 // Cleans a user-given path: absolute, native separators, no trailing separator
 // (except a drive root "C:\" or "/").
 std::string normalizePath(const QString &path);

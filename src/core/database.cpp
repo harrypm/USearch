@@ -29,30 +29,26 @@ struct Header {
 };
 
 template<typename T>
-bool writeVec(QSaveFile &f, const std::vector<T> &v)
+void putVec(QByteArray &out, const std::vector<T> &v)
 {
-    const qint64 bytes = qint64(v.size() * sizeof(T));
-    return bytes == 0 || f.write(reinterpret_cast<const char *>(v.data()), bytes) == bytes;
+    out.append(reinterpret_cast<const char *>(v.data()), qsizetype(v.size() * sizeof(T)));
 }
 
 template<typename T>
-bool readVec(QFile &f, std::vector<T> &v, uint64_t count)
+bool getVec(const char *&p, const char *end, std::vector<T> &v, uint64_t count)
 {
+    const uint64_t bytes = count * sizeof(T);
+    if (uint64_t(end - p) < bytes)
+        return false;
     v.resize(size_t(count));
-    const qint64 bytes = qint64(count * sizeof(T));
-    return bytes == 0 || f.read(reinterpret_cast<char *>(v.data()), bytes) == bytes;
+    if (bytes)
+        std::memcpy(v.data(), p, size_t(bytes));
+    p += bytes;
+    return true;
 }
 
-} // namespace
-
-bool saveIndex(const Index &ix, const QString &file, const QByteArray &fp, QString *error)
+QByteArray serialize(const Index &ix, const QByteArray &fp)
 {
-    QSaveFile f(file);
-    if (!f.open(QIODevice::WriteOnly)) {
-        if (error)
-            *error = f.errorString();
-        return false;
-    }
     Header h{};
     std::memcpy(h.magic, kMagic, sizeof(kMagic));
     h.version = kVersion;
@@ -65,39 +61,29 @@ bool saveIndex(const Index &ix, const QString &file, const QByteArray &fp, QStri
     h.fileCount = ix.fileCount;
     h.folderCount = ix.folderCount;
     std::memcpy(h.fingerprint, fp.constData(), size_t(std::min<qsizetype>(fp.size(), 32)));
-    bool ok = f.write(reinterpret_cast<const char *>(&h), sizeof(h)) == qint64(sizeof(h));
-    ok = ok && writeVec(f, ix.entries);
-    ok = ok && f.write(ix.names.data(), qint64(ix.names.size())) == qint64(ix.names.size());
-    ok = ok && f.write(ix.folded.data(), qint64(ix.folded.size())) == qint64(ix.folded.size());
-    ok = ok && writeVec(f, ix.byName);
-    ok = ok && writeVec(f, ix.roots);
-    if (!ok) {
-        f.cancelWriting();
-        if (error)
-            *error = f.errorString();
-        return false;
-    }
-    if (!f.commit()) {
-        if (error)
-            *error = f.errorString();
-        return false;
-    }
-    return true;
+    QByteArray out;
+    out.reserve(qsizetype(sizeof(h) + h.entries * (sizeof(Entry) + 4) + h.namesBytes + h.foldedBytes + h.roots * 4));
+    out.append(reinterpret_cast<const char *>(&h), sizeof(h));
+    putVec(out, ix.entries);
+    out.append(ix.names.data(), qsizetype(ix.names.size()));
+    out.append(ix.folded.data(), qsizetype(ix.folded.size()));
+    putVec(out, ix.byName);
+    putVec(out, ix.roots);
+    return out;
 }
 
-std::shared_ptr<Index> loadIndex(const QString &file, const QByteArray &fp, QString *error)
+std::shared_ptr<Index> parse(const QByteArray &data, const QByteArray &fp, QString *error)
 {
     auto fail = [error](const QString &e) -> std::shared_ptr<Index> {
         if (error)
             *error = e;
         return nullptr;
     };
-    QFile f(file);
-    if (!f.open(QIODevice::ReadOnly))
-        return fail(QStringLiteral("no index file"));
     Header h{};
-    if (f.read(reinterpret_cast<char *>(&h), sizeof(h)) != qint64(sizeof(h))
-        || std::memcmp(h.magic, kMagic, sizeof(kMagic)) != 0)
+    if (data.size() < qsizetype(sizeof(h)))
+        return fail(QStringLiteral("not an index file"));
+    std::memcpy(&h, data.constData(), sizeof(h));
+    if (std::memcmp(h.magic, kMagic, sizeof(kMagic)) != 0)
         return fail(QStringLiteral("not an index file"));
     if (h.version != kVersion || h.entrySize != sizeof(Entry))
         return fail(QStringLiteral("index file from another version"));
@@ -109,16 +95,18 @@ std::shared_ptr<Index> loadIndex(const QString &file, const QByteArray &fp, QStr
     }
     const uint64_t expect = sizeof(Header) + h.entries * sizeof(Entry) + h.namesBytes
         + h.foldedBytes + h.entries * 4 + h.roots * 4;
-    if (uint64_t(f.size()) != expect || h.entries > 0xFFFFFFF0ULL)
+    if (uint64_t(data.size()) != expect || h.entries > 0xFFFFFFF0ULL)
         return fail(QStringLiteral("index file is damaged"));
     auto ix = std::make_shared<Index>();
-    bool ok = readVec(f, ix->entries, h.entries);
-    ix->names.resize(size_t(h.namesBytes));
-    ix->folded.resize(size_t(h.foldedBytes));
-    ok = ok && f.read(ix->names.data(), qint64(h.namesBytes)) == qint64(h.namesBytes);
-    ok = ok && f.read(ix->folded.data(), qint64(h.foldedBytes)) == qint64(h.foldedBytes);
-    ok = ok && readVec(f, ix->byName, h.entries);
-    ok = ok && readVec(f, ix->roots, h.roots);
+    const char *p = data.constData() + sizeof(Header);
+    const char *end = data.constData() + data.size();
+    bool ok = getVec(p, end, ix->entries, h.entries);
+    ix->names.assign(p, size_t(h.namesBytes));
+    p += h.namesBytes;
+    ix->folded.assign(p, size_t(h.foldedBytes));
+    p += h.foldedBytes;
+    ok = ok && getVec(p, end, ix->byName, h.entries);
+    ok = ok && getVec(p, end, ix->roots, h.roots);
     if (!ok)
         return fail(QStringLiteral("index file is damaged"));
     // Bounds check so a damaged file can never index out of range.
@@ -141,6 +129,59 @@ std::shared_ptr<Index> loadIndex(const QString &file, const QByteArray &fp, QStr
     ix->fileCount = h.fileCount;
     ix->folderCount = h.folderCount;
     return ix;
+}
+
+} // namespace
+
+bool saveIndex(const Index &ix, const QString &file, const QByteArray &fp, QString *error,
+               const MasterKey *key)
+{
+    QByteArray data = serialize(ix, fp);
+    if (key) {
+        QByteArray enc = encryptBlob(data, *key);
+        wipe(data); // no plain copy left behind in memory
+        data = std::move(enc);
+    }
+    QSaveFile f(file);
+    if (!f.open(QIODevice::WriteOnly) || f.write(data) != data.size()) {
+        if (error)
+            *error = f.errorString();
+        f.cancelWriting();
+        return false;
+    }
+    if (!f.commit()) {
+        if (error)
+            *error = f.errorString();
+        return false;
+    }
+    return true;
+}
+
+std::shared_ptr<Index> loadIndex(const QString &file, const QByteArray &fp, QString *error,
+                                 const MasterKey *key)
+{
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = QStringLiteral("no index file");
+        return nullptr;
+    }
+    QByteArray data = f.readAll();
+    f.close();
+    if (data.startsWith("USDBENC1")) {
+        if (!key) {
+            if (error)
+                *error = QStringLiteral("index is encrypted (locked)");
+            return nullptr;
+        }
+        QByteArray plain;
+        if (!decryptBlob(data, *key, &plain, error))
+            return nullptr;
+        auto ix = parse(plain, fp, error);
+        wipe(plain);
+        return ix;
+    }
+    return parse(data, fp, error);
 }
 
 } // namespace us
