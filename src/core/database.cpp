@@ -12,7 +12,8 @@ namespace us {
 namespace {
 
 constexpr char kMagic[8] = {'U', 'S', 'D', 'B', '\r', '\n', 0x1A, 0};
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2; // 2: flags field
+constexpr uint64_t kFlagPartial = 1; // saved while the first scan was still running
 
 struct Header {
     char magic[8];
@@ -26,6 +27,7 @@ struct Header {
     uint64_t fileCount;
     uint64_t folderCount;
     char fingerprint[32];
+    uint64_t flags;
 };
 
 template<typename T>
@@ -60,6 +62,7 @@ QByteArray serialize(const Index &ix, const QByteArray &fp)
     h.builtAtMs = ix.builtAtMs;
     h.fileCount = ix.fileCount;
     h.folderCount = ix.folderCount;
+    h.flags = ix.partial ? kFlagPartial : 0;
     std::memcpy(h.fingerprint, fp.constData(), size_t(std::min<qsizetype>(fp.size(), 32)));
     QByteArray out;
     out.reserve(qsizetype(sizeof(h) + h.entries * (sizeof(Entry) + 4) + h.namesBytes + h.foldedBytes + h.roots * 4));
@@ -128,6 +131,7 @@ std::shared_ptr<Index> parse(const QByteArray &data, const QByteArray &fp, QStri
     ix->builtAtMs = h.builtAtMs;
     ix->fileCount = h.fileCount;
     ix->folderCount = h.folderCount;
+    ix->partial = (h.flags & kFlagPartial) != 0;
     return ix;
 }
 

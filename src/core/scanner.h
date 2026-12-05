@@ -28,11 +28,16 @@ bool wildcardMatch(std::string_view pattern, std::string_view text);
 class Scanner {
 public:
     using Progress = std::function<void(size_t entries, const std::string &where)>;
+    // Called after each root except the last, with a searchable copy of the roots
+    // finished so far (Index::partial is set), and how many roots are done of all.
+    using RootDone = std::function<void(std::shared_ptr<Index> partial, size_t done, size_t total)>;
 
     Scanner(const IndexConfig &config, const std::atomic<bool> *cancel, Progress progress = {});
 
-    // Scans every root. Returns null if cancelled.
+    // Scans every root. Returns null if cancelled. On Windows, drives that can be
+    // read from the NTFS master file table go first (seconds each), folder walks after.
     std::shared_ptr<Index> scanAll();
+    void setRootDone(RootDone cb) { m_rootDone = std::move(cb); }
 
     // Adds everything below path (recursively) as children of dirId.
     void scanInto(IndexBuilder &b, uint32_t dirId, const std::string &path);
@@ -57,6 +62,7 @@ private:
     std::vector<std::string> m_excludeNames; // folded patterns
     const std::atomic<bool> *m_cancel;
     Progress m_progress;
+    RootDone m_rootDone;
     std::vector<std::string> m_mftRoots;
     std::vector<std::string> m_notes;
 };

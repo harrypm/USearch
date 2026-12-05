@@ -182,6 +182,50 @@ private Q_SLOTS:
         QCOMPARE(listing(*again), listing(*full));
     }
 
+    // Each root is published as soon as it is scanned, already sorted by name.
+    void partialPerRoot()
+    {
+        const QString a = m_tmp.path() + QStringLiteral("/partA");
+        const QString b = m_tmp.path() + QStringLiteral("/partB");
+        for (const char *n : {"Zeta.txt", "alpha.txt", "Mid.txt", "beta"})
+            makeFile(a + QLatin1Char('/') + QLatin1String(n), 3);
+        for (const char *n : {"Alpha.txt", "gamma.txt", "sub/Beta.txt", "sub/zz.txt"})
+            makeFile(b + QLatin1Char('/') + QLatin1String(n), 5);
+        IndexConfig c;
+        c.roots = {a, b};
+        c.useNtfsMft = false;
+        std::atomic<bool> cancel{false};
+        Scanner s(c, &cancel);
+        std::vector<std::shared_ptr<Index>> parts;
+        s.setRootDone([&](std::shared_ptr<Index> p, size_t done, size_t total) {
+            QCOMPARE(done, size_t(1));
+            QCOMPARE(total, size_t(2));
+            parts.push_back(p);
+        });
+        auto full = s.scanAll();
+        QVERIFY(full && !full->partial);
+        QCOMPARE(parts.size(), size_t(1)); // not called for the last root
+        const Index &p = *parts[0];
+        QVERIFY(p.partial);
+        QCOMPARE(p.roots.size(), size_t(1));
+        QCOMPARE(p.byName.size(), p.size());
+        QCOMPARE(p.fileCount, uint64_t(4));
+        QCOMPARE(p.entries[p.roots[0]].size, int64_t(12)); // folder sizes summed in the copy
+        auto sortedIds = [](const Index &ix) {
+            std::vector<uint32_t> ids(ix.size());
+            for (uint32_t i = 0; i < ids.size(); ++i)
+                ids[i] = i;
+            sortByName(ix, ids);
+            return ids;
+        };
+        QCOMPARE(p.byName, sortedIds(p));
+        QCOMPARE(full->byName, sortedIds(*full)); // merged order == full sort
+        QCOMPARE(full->entries[full->roots[0]].size, int64_t(12)); // builder sizes untouched by the copy
+        QCOMPARE(full->fileCount, uint64_t(8));
+        QCOMPARE(find(parts[0], QStringLiteral("alpha")).ids.size(), size_t(1));
+        QCOMPARE(find(full, QStringLiteral("alpha")).ids.size(), size_t(2));
+    }
+
     void database()
     {
         auto ix = scan(m_cfg);
@@ -194,6 +238,15 @@ private Q_SLOTS:
         QCOMPARE(back->byName, ix->byName);
         QCOMPARE(back->fileCount, ix->fileCount);
         QCOMPARE(back->builtAtMs, ix->builtAtMs);
+        QVERIFY(!back->partial);
+        {
+            auto part = std::make_shared<Index>(*ix);
+            part->partial = true;
+            const QString pf = m_tmp.path() + QStringLiteral("/partial.usdb");
+            QVERIFY(saveIndex(*part, pf, m_cfg.fingerprint(), &err));
+            auto pb = loadIndex(pf, m_cfg.fingerprint(), &err);
+            QVERIFY2(pb && pb->partial, qPrintable(err));
+        }
         // Other settings: not loaded.
         IndexConfig other = m_cfg;
         other.excludeHidden = true;

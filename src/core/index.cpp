@@ -254,6 +254,58 @@ void sortByName(const Index &ix, std::vector<uint32_t> &ids)
     }
 }
 
+void mergeByName(const Index &ix, std::vector<uint32_t> &sorted)
+{
+    const size_t done = sorted.size();
+    const size_t n = ix.size();
+    if (done >= n)
+        return;
+    std::vector<uint32_t> fresh(n - done);
+    for (size_t i = done; i < n; ++i)
+        fresh[i - done] = uint32_t(i);
+    sortByName(ix, fresh);
+    // Same order as sortByName over all ids: folded name, then name, then id
+    // (every id already in sorted is lower than every fresh one).
+    auto less = [&ix](uint32_t a, uint32_t b) {
+        const int c = ix.foldedName(a).compare(ix.foldedName(b));
+        if (c != 0)
+            return c < 0;
+        return ix.name(a) < ix.name(b);
+    };
+    std::vector<uint32_t> out(n);
+    std::merge(sorted.begin(), sorted.end(), fresh.begin(), fresh.end(), out.begin(), less);
+    sorted.swap(out);
+}
+
+std::shared_ptr<Index> IndexBuilder::snapshot(const std::vector<uint32_t> &sorted) const
+{
+    const Index &src = *m_index;
+    auto ix = std::make_shared<Index>();
+    ix->entries = src.entries;
+    ix->names = src.names;
+    ix->folded = src.folded;
+    ix->roots = src.roots;
+    ix->byName = sorted;
+    ix->byName.resize(std::min(sorted.size(), src.entries.size()));
+    const size_t n = ix->entries.size();
+    for (size_t i = n; i-- > 0;) {
+        const Entry &e = ix->entries[i];
+        if (e.parent != kNoParent)
+            ix->entries[e.parent].size += e.size;
+        if (e.flags & kIsDir) {
+            if (!(e.flags & kIsRoot))
+                ++ix->folderCount;
+        } else {
+            ++ix->fileCount;
+        }
+    }
+    ix->partial = true;
+    ix->builtAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch())
+                        .count();
+    return ix;
+}
+
 std::shared_ptr<Index> IndexBuilder::finish(std::vector<uint32_t> *presorted)
 {
     Index &ix = *m_index;

@@ -240,11 +240,20 @@ void MainWindow::onFinished(quint64 id, SearchResultPtr result, const QString &e
         m_view->verticalScrollBar()->setValue(scroll);
     }
     const QLocale loc;
+    if (!result->index) {
+        // Nothing indexed yet (first scan, or locked): say so rather than "0 objects".
+        m_countLabel->setText(m_manager->state() == IndexManager::State::Locked
+                                  ? tr("Locked")
+                                  : tr("Indexing… each drive becomes searchable as soon as it is scanned"));
+        return;
+    }
     QString text = tr("%1 objects").arg(loc.toString(qulonglong(result->ids.size())));
     if (!result->ids.empty())
         text += tr("  (%1 files, %2 folders)").arg(loc.toString(qulonglong(result->files)),
                                                     loc.toString(qulonglong(result->folders)));
     text += tr("  ·  %1 ms").arg(loc.toString(result->ms, 'f', 1));
+    if (result->index->partial)
+        text += tr("  ·  still indexing: drives not scanned yet are missing");
     if (!error.isEmpty())
         text += QStringLiteral("  ·  ") + error;
     m_countLabel->setText(text);

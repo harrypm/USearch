@@ -99,6 +99,7 @@ private:
     bool m_quit = false;
     QString m_status;
     QString m_notes;
+    QString m_scanReady; // "2 of 6 locations searchable" while a first scan runs
     uint64_t m_configGen = 0;
 
     MasterKeyPtr m_key;

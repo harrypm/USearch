@@ -5,6 +5,7 @@
 //  2. file changes show up without a full rescan (inotify / FSEvents / Windows notifications).
 #include "testutil.h"
 
+#include "core/database.h"
 #include "core/indexmanager.h"
 #include "core/searchcontroller.h"
 
@@ -173,6 +174,79 @@ private Q_SLOTS:
         QVERIFY(m2.state() != IndexManager::State::Idle || changed.count() >= 1);
         QCOMPARE(count(m2, QStringLiteral("saved_entry")), size_t(1));
         QVERIFY(m2.waitIdle(30000));
+    }
+
+    // First scan of several locations: each becomes searchable as soon as it is
+    // scanned, and closing mid-scan saves what is done (marked partial).
+    void firstScanShowsEachRootAsItFinishes()
+    {
+        QTemporaryDir tmp;
+        const QString fast = tmp.path() + QStringLiteral("/fast");
+        const QString slow = tmp.path() + QStringLiteral("/slow");
+        makeFile(fast + QStringLiteral("/early_bird.txt"), 1);
+        QString deep = slow;
+        for (int i = 0; i < 12; ++i)
+            deep += QStringLiteral("/d%1").arg(i); // a chain: listed one after another
+        makeFile(deep + QStringLiteral("/late_comer.txt"), 1);
+        const QString db = tmp.path() + QStringLiteral("/idx.usdb");
+        IndexConfig c;
+        c.roots = {fast, slow};
+        c.useNtfsMft = false;
+        c.watch = false;
+        c.testDelayMsPerFolder = 250; // slow root: about 3 s
+        {
+            IndexManager m;
+            m.setDatabasePath(db);
+            m.start(c, false);
+            QTRY_VERIFY_WITH_TIMEOUT(m.snapshot() != nullptr, 2500);
+            QVERIFY(m.snapshot()->partial);
+            QVERIFY(m.state() == IndexManager::State::Scanning);
+            QCOMPARE(count(m, QStringLiteral("early_bird")), size_t(1));
+            QCOMPARE(count(m, QStringLiteral("late_comer")), size_t(0));
+            QVERIFY(m.statusText().contains(QStringLiteral("1 of 2")));
+        } // closed mid-scan
+        QString err;
+        auto saved = loadIndex(db, c.fingerprint(), &err);
+        QVERIFY2(saved, qPrintable(err));
+        QVERIFY(saved->partial);
+
+        // Next start: the saved partial index shows at once; the scan completes it.
+        IndexManager m2;
+        m2.setDatabasePath(db);
+        m2.start(c, true);
+        QTRY_VERIFY_WITH_TIMEOUT(m2.snapshot() != nullptr, 1000);
+        QCOMPARE(count(m2, QStringLiteral("early_bird")), size_t(1));
+        QVERIFY(m2.waitIdle(30000));
+        QVERIFY(!m2.snapshot()->partial);
+        QCOMPARE(count(m2, QStringLiteral("late_comer")), size_t(1));
+    }
+
+    // A rescan with a complete index never swaps in a partial one.
+    void rescanKeepsCompleteIndex()
+    {
+        QTemporaryDir tmp;
+        const QString a = tmp.path() + QStringLiteral("/a");
+        const QString b = tmp.path() + QStringLiteral("/b");
+        makeFile(a + QStringLiteral("/one.txt"), 1);
+        makeFile(b + QStringLiteral("/x/y/z/w/v/u/two.txt"), 1);
+        IndexConfig c;
+        c.roots = {a, b};
+        c.useNtfsMft = false;
+        c.watch = false;
+        IndexManager m;
+        m.start(c, false);
+        QVERIFY(m.waitIdle(30000));
+        IndexPtr complete = m.snapshot();
+        QVERIFY(complete && !complete->partial);
+        c.testDelayMsPerFolder = 300;
+        QSignalSpy changed(&m, &IndexManager::indexChanged);
+        m.setConfig(c);
+        QTest::qWait(1000); // first root done, second still running
+        QVERIFY(m.state() == IndexManager::State::Scanning);
+        QCOMPARE(m.snapshot(), complete);
+        QVERIFY(m.waitIdle(30000));
+        QVERIFY(!m.snapshot()->partial);
+        QCOMPARE(count(m, QStringLiteral("two")), size_t(1));
     }
 };
 

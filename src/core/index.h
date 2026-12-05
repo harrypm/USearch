@@ -55,6 +55,8 @@ public:
     int64_t builtAtMs = 0;
     uint64_t fileCount = 0;
     uint64_t folderCount = 0;
+    // True while a scan is still running: only the roots finished so far are in it.
+    bool partial = false;
 
     size_t size() const { return entries.size(); }
     std::string_view name(uint32_t i) const {
@@ -97,6 +99,9 @@ public:
     // Sums folder sizes, sorts by name and returns the finished index.
     // presorted: an already name-sorted id list (live updates merge the old order).
     std::shared_ptr<Index> finish(std::vector<uint32_t> *presorted = nullptr);
+    // A finished copy of everything added so far, marked partial; the builder carries on.
+    // sorted: every id so far in name order (see mergeByName).
+    std::shared_ptr<Index> snapshot(const std::vector<uint32_t> &sorted) const;
 
 private:
     std::shared_ptr<Index> m_index;
@@ -104,6 +109,11 @@ private:
 
 // Sorts entry ids by folded name, then name (stable), on all cores.
 void sortByName(const Index &ix, std::vector<uint32_t> &ids);
+
+// Sorts the ids from sorted.size() up to ix.size() by name and merges them into
+// sorted, so sorted then holds every id in name order. Used to publish each root
+// as soon as it is scanned without re-sorting the roots before it.
+void mergeByName(const Index &ix, std::vector<uint32_t> &sorted);
 
 // Unicode NFC form of a UTF-8 string (unchanged when it is plain ASCII).
 std::string toNfc(std::string_view utf8);

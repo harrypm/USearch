@@ -121,7 +121,35 @@ std::shared_ptr<Index> Scanner::scanAll()
     IndexBuilder b;
     m_mftRoots.clear();
     m_notes.clear();
-    for (const std::string &root : m_config.nativeRoots()) {
+    std::vector<std::string> roots = m_config.nativeRoots();
+#ifdef _WIN32
+    if (m_config.useNtfsMft) {
+        // Master file table reads take seconds per drive: do them first so those
+        // drives are searchable while the slow folder walks are still running.
+        auto isNtfs = [](const std::string &r) {
+            if (!isDriveRoot(r))
+                return false;
+            std::wstring w = toWide(r);
+            if (w.empty() || w.back() != L'\\')
+                w.push_back(L'\\');
+            wchar_t fs[MAX_PATH + 1] = {};
+            return GetVolumeInformationW(w.c_str(), nullptr, 0, nullptr, nullptr, nullptr, fs, MAX_PATH + 1)
+                && std::wstring(fs) == L"NTFS";
+        };
+        std::stable_partition(roots.begin(), roots.end(), isNtfs);
+    }
+#endif
+    std::vector<uint32_t> sorted; // every id so far, in name order
+    size_t done = 0;
+    auto rootFinished = [&] {
+        ++done;
+        if (cancelled())
+            return;
+        mergeByName(b.current(), sorted);
+        if (m_rootDone && done < roots.size())
+            m_rootDone(b.snapshot(sorted), done, roots.size());
+    };
+    for (const std::string &root : roots) {
         if (cancelled())
             return nullptr;
         FsItem st;
@@ -129,6 +157,7 @@ std::shared_ptr<Index> Scanner::scanAll()
         const uint32_t rid = b.addRoot(root, exists ? st.mtime : 0);
         if (!exists) {
             m_notes.push_back(root + ": not found");
+            rootFinished();
             continue;
         }
 #ifdef _WIN32
@@ -139,6 +168,7 @@ std::shared_ptr<Index> Scanner::scanAll()
                 m_mftRoots.push_back(root);
                 m_notes.push_back(root + ": NTFS master file table, "
                                   + std::to_string(b.count() - before) + " entries");
+                rootFinished();
                 continue;
             }
             m_notes.push_back(root + ": folder walk (" + why + ")");
@@ -149,12 +179,14 @@ std::shared_ptr<Index> Scanner::scanAll()
         m_notes.push_back(root + ": folder walk");
 #endif
         scanInto(b, rid, root);
+        rootFinished();
     }
     if (cancelled())
         return nullptr;
     if (m_progress)
         m_progress(b.count(), std::string());
-    return b.finish();
+    mergeByName(b.current(), sorted);
+    return b.finish(&sorted);
 }
 
 void Scanner::scanInto(IndexBuilder &b, uint32_t dirId, const std::string &path)

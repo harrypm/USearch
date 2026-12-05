@@ -318,14 +318,37 @@ void IndexManager::run()
                     return;
                 lastEmit = t;
                 const QString w = QString::fromStdString(where);
+                QString head = tr("Scanning: %1 entries").arg(QLocale().toString(qulonglong(n)));
                 {
                     std::lock_guard<std::mutex> l(m_mutex);
-                    m_status = tr("Scanning: %1 entries").arg(QLocale().toString(qulonglong(n)));
+                    if (!m_scanReady.isEmpty())
+                        head += QStringLiteral(" (") + m_scanReady + QLatin1Char(')');
+                    m_status = head;
                 }
                 emit progress(n, w);
-                emit statusChanged(tr("Scanning: %1 entries · %2").arg(QLocale().toString(qulonglong(n)), w));
+                emit statusChanged(w.isEmpty() ? head : head + QStringLiteral(" · ") + w);
+            });
+            // Like Everything with a fresh database: each drive becomes searchable as
+            // soon as it is scanned. A complete index (loaded or from the last scan)
+            // stays in place instead until the new scan has finished.
+            sc.setRootDone([this, gen](std::shared_ptr<Index> part, size_t done, size_t total) {
+                {
+                    std::lock_guard<std::mutex> l(m_mutex);
+                    if (gen != m_configGen
+                        || (m_index && (!m_index->partial || m_index->size() > part->size())))
+                        return;
+                    m_scanReady = tr("%1 of %2 locations searchable").arg(done).arg(total);
+                    m_status = tr("Scanning: %1 entries (%2)")
+                                   .arg(QLocale().toString(qulonglong(part->size())), m_scanReady);
+                }
+                publish(std::move(part));
+                emit statusChanged(statusText());
             });
             std::shared_ptr<Index> ix = sc.scanAll();
+            {
+                std::lock_guard<std::mutex> l(m_mutex);
+                m_scanReady.clear();
+            }
             QString notes;
             for (const std::string &n : sc.notes())
                 notes += QString::fromStdString(n) + QLatin1Char('\n');
