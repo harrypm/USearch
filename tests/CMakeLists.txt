@@ -15,5 +15,10 @@ usearch_test(tst_ntfs)
 usearch_test(tst_gui
   ${PROJECT_SOURCE_DIR}/src/gui/mainwindow.cpp
   ${PROJECT_SOURCE_DIR}/src/gui/resultmodel.cpp
-  ${PROJECT_SOURCE_DIR}/src/gui/settingsdialog.cpp)
+  ${PROJECT_SOURCE_DIR}/src/gui/settingsdialog.cpp
+  ${PROJECT_SOURCE_DIR}/src/gui/theme.cpp
+  ${PROJECT_SOURCE_DIR}/src/gui/elevate.cpp)
 target_link_libraries(tst_gui PRIVATE Qt6::Widgets)
+if(WIN32)
+  target_link_libraries(tst_gui PRIVATE dwmapi shell32)
+endif()

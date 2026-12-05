@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <thread>
 
 namespace us {
 
@@ -33,6 +34,22 @@ std::string foldCase(std::string_view s)
                              .toCaseFolded()
                              .toUtf8();
     return std::string(b.constData(), size_t(b.size()));
+}
+
+void foldInto(std::string_view s, std::string &out)
+{
+    const size_t start = out.size();
+    out.append(s.data(), s.size());
+    for (size_t i = start; i < out.size(); ++i) {
+        const unsigned char c = (unsigned char)out[i];
+        if (c >= 0x80) {
+            out.resize(start);
+            out += foldCase(s);
+            return;
+        }
+        if (c >= 'A' && c <= 'Z')
+            out[i] = char(c + 32);
+    }
 }
 
 std::string toNfc(std::string_view s)
@@ -151,13 +168,21 @@ uint32_t IndexBuilder::addRoot(std::string_view path, int64_t mtime)
 uint32_t IndexBuilder::add(uint32_t parent, std::string_view name, bool dir, int64_t size,
                            int64_t mtime, bool hidden)
 {
-    const std::string f = foldCase(name);
-    uint8_t flags = 0;
-    if (dir)
-        flags |= kIsDir;
-    if (hidden)
-        flags |= kIsHidden;
-    return addFolded(parent, name, f, flags, dir ? 0 : size, mtime);
+    Index &ix = *m_index;
+    Entry e;
+    e.parent = parent;
+    e.nameOff = uint32_t(ix.names.size());
+    e.nameLen = uint16_t(std::min<size_t>(name.size(), 0xFFFF));
+    ix.names.append(name.data(), e.nameLen);
+    e.foldOff = uint32_t(ix.folded.size());
+    foldInto(name.substr(0, e.nameLen), ix.folded); // no temporary string
+    e.foldLen = uint16_t(std::min<size_t>(ix.folded.size() - e.foldOff, 0xFFFF));
+    ix.folded.resize(e.foldOff + e.foldLen);
+    e.flags = uint8_t((dir ? kIsDir : 0) | (hidden ? kIsHidden : 0));
+    e.size = dir ? 0 : size;
+    e.mtime = mtime;
+    ix.entries.push_back(e);
+    return uint32_t(ix.entries.size() - 1);
 }
 
 uint32_t IndexBuilder::addFolded(uint32_t parent, std::string_view name,
@@ -180,7 +205,56 @@ uint32_t IndexBuilder::addFolded(uint32_t parent, std::string_view name,
     return uint32_t(ix.entries.size() - 1);
 }
 
-std::shared_ptr<Index> IndexBuilder::finish()
+void sortByName(const Index &ix, std::vector<uint32_t> &ids)
+{
+    // Stable, so equal names keep id order. Sorted in parallel chunks, then merged.
+    auto less = [&ix](uint32_t a, uint32_t b) {
+        const int c = ix.foldedName(a).compare(ix.foldedName(b));
+        if (c != 0)
+            return c < 0;
+        return ix.name(a) < ix.name(b);
+    };
+    const size_t n = ids.size();
+    size_t parts = std::min<size_t>(16, std::max(1u, std::thread::hardware_concurrency()));
+    if (n < 100000)
+        parts = 1;
+    std::vector<size_t> bounds(parts + 1);
+    for (size_t k = 0; k <= parts; ++k)
+        bounds[k] = n * k / parts;
+    {
+        std::vector<std::thread> pool;
+        for (size_t k = 1; k < parts; ++k)
+            pool.emplace_back([&, k] { std::stable_sort(ids.begin() + long(bounds[k]), ids.begin() + long(bounds[k + 1]), less); });
+        std::stable_sort(ids.begin(), ids.begin() + long(bounds[1]), less);
+        for (std::thread &t : pool)
+            t.join();
+    }
+    std::vector<uint32_t> tmp(n);
+    while (bounds.size() > 2) {
+        std::vector<size_t> next;
+        std::vector<std::thread> pool;
+        for (size_t k = 0; k + 1 < bounds.size(); k += 2) {
+            next.push_back(bounds[k]);
+            if (k + 2 < bounds.size()) {
+                const size_t lo = bounds[k], mid = bounds[k + 1], hi = bounds[k + 2];
+                pool.emplace_back([&, lo, mid, hi] {
+                    std::merge(ids.begin() + long(lo), ids.begin() + long(mid), ids.begin() + long(mid),
+                               ids.begin() + long(hi), tmp.begin() + long(lo), less);
+                });
+            } else {
+                const size_t lo = bounds[k], hi = bounds[k + 1];
+                std::copy(ids.begin() + long(lo), ids.begin() + long(hi), tmp.begin() + long(lo));
+            }
+        }
+        next.push_back(bounds.back());
+        for (std::thread &t : pool)
+            t.join();
+        ids.swap(tmp);
+        bounds.swap(next);
+    }
+}
+
+std::shared_ptr<Index> IndexBuilder::finish(std::vector<uint32_t> *presorted)
 {
     Index &ix = *m_index;
     const size_t n = ix.entries.size();
@@ -196,19 +270,14 @@ std::shared_ptr<Index> IndexBuilder::finish()
             ++ix.fileCount;
         }
     }
-    ix.byName.resize(n);
-    for (size_t i = 0; i < n; ++i)
-        ix.byName[i] = uint32_t(i);
-    const Index *p = &ix;
-    std::sort(ix.byName.begin(), ix.byName.end(), [p](uint32_t a, uint32_t b) {
-        const int c = p->foldedName(a).compare(p->foldedName(b));
-        if (c != 0)
-            return c < 0;
-        const int d = p->name(a).compare(p->name(b));
-        if (d != 0)
-            return d < 0;
-        return a < b;
-    });
+    if (presorted && presorted->size() == n) {
+        ix.byName = std::move(*presorted);
+    } else {
+        ix.byName.resize(n);
+        for (size_t i = 0; i < n; ++i)
+            ix.byName[i] = uint32_t(i);
+        sortByName(ix, ix.byName);
+    }
     ix.builtAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                        std::chrono::system_clock::now().time_since_epoch())
                        .count();

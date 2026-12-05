@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "core/config.h"
 #include "core/indexmanager.h"
+#include "core/platform.h"
+#include "elevate.h"
 #include "mainwindow.h"
+#include "theme.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -23,7 +26,17 @@ int main(int argc, char **argv)
     QCommandLineOption db(QStringLiteral("db"), QStringLiteral("Index file to use."), QStringLiteral("file"));
     QCommandLineOption fresh(QStringLiteral("fresh"), QStringLiteral("Ignore the saved index and scan from scratch."));
     p.addOptions({root, db, fresh});
+    QCommandLineOption noElevate(QStringLiteral("no-elevate"), QStringLiteral("Do not restart as administrator even if set to."));
+    p.addOption(noElevate);
     p.process(app);
+
+    if (alwaysRunAsAdmin() && !us::isElevated() && !p.isSet(noElevate)) {
+        QStringList args = QCoreApplication::arguments().mid(1);
+        args << QStringLiteral("--no-elevate"); // never loop if elevation does not stick
+        if (relaunchElevated(args))
+            return 0;
+    }
+    applyTheme(savedTheme());
 
     us::IndexConfig cfg = us::IndexConfig::load();
     if (p.isSet(root)) {

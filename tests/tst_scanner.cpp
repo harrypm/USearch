@@ -164,6 +164,13 @@ private Q_SLOTS:
         QVERIFY(updated);
         auto full = scan(c);
         QCOMPARE(listing(*updated), listing(*full));
+        // Merged name order must equal a full sort.
+        QStringList updOrder, fullOrder;
+        for (uint32_t id : updated->byName)
+            updOrder << QString::fromStdString(updated->path(id));
+        for (uint32_t id : full->byName)
+            fullOrder << QString::fromStdString(full->path(id));
+        QCOMPARE(updOrder, fullOrder);
         QCOMPARE(updated->fileCount, full->fileCount);
         QCOMPARE(updated->folderCount, full->folderCount);
         QVERIFY(reread >= 3);

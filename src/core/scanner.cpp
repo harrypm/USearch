@@ -8,6 +8,7 @@
 #include <QFileInfo>
 
 #include <algorithm>
+#include <cstdlib>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
@@ -85,12 +86,17 @@ Scanner::Scanner(const IndexConfig &config, const std::atomic<bool> *cancel, Pro
     }
 }
 
+bool Scanner::hasExcludes() const
+{
+    return m_config.excludeHidden || !m_excludeNames.empty() || !m_excludePaths.empty();
+}
+
 bool Scanner::isExcluded(const std::string &fullPath, const FsItem &item) const
 {
     if (m_config.excludeHidden && item.hidden)
         return true;
     if (!m_excludeNames.empty()) {
-        const std::string f = foldCase(item.name);
+        const std::string f = item.folded.empty() ? foldCase(item.name) : item.folded;
         for (const std::string &pat : m_excludeNames) {
             if (wildcardMatch(pat, f))
                 return true;
@@ -189,11 +195,15 @@ void Scanner::scanInto(IndexBuilder &b, uint32_t dirId, const std::string &path)
             if (m_config.testDelayMsPerFolder > 0)
                 std::this_thread::sleep_for(std::chrono::milliseconds(m_config.testDelayMsPerFolder));
             std::vector<Node *> found;
+            const bool checkExcludes = hasExcludes();
             for (FsItem &it : items) {
-                std::string full = joinPath(n->path, it.name);
-                if (isExcluded(full, it))
-                    continue;
+                foldInto(it.name, it.folded);
                 const bool descend = it.dir && !it.link;
+                std::string full;
+                if (descend || checkExcludes)
+                    full = joinPath(n->path, it.name);
+                if (checkExcludes && isExcluded(full, it))
+                    continue;
                 n->items.push_back(std::move(it));
                 if (descend) {
                     auto child = std::make_unique<Node>();
@@ -213,7 +223,9 @@ void Scanner::scanInto(IndexBuilder &b, uint32_t dirId, const std::string &path)
         }
     };
 
-    unsigned threads = std::min(8u, std::max(2u, std::thread::hardware_concurrency()));
+    unsigned threads = std::min(16u, std::max(2u, std::thread::hardware_concurrency())); // 16 measured best on NVMe
+    if (const char *env = std::getenv("USEARCH_SCAN_THREADS"))
+        threads = std::max(1, std::atoi(env));
     if (m_config.testDelayMsPerFolder > 0)
         threads = 1; // keep test timing predictable
     std::vector<std::thread> pool;
@@ -248,7 +260,8 @@ void Scanner::scanInto(IndexBuilder &b, uint32_t dirId, const std::string &path)
         size_t s = 0;
         for (size_t k = 0; k < cur.node->items.size(); ++k) {
             const FsItem &it = cur.node->items[k];
-            const uint32_t id = b.add(cur.id, it.name, it.dir, it.size, it.mtime, it.hidden);
+            const uint8_t flags = uint8_t((it.dir ? kIsDir : 0) | (it.hidden ? kIsHidden : 0));
+            const uint32_t id = b.addFolded(cur.id, it.name, it.folded, flags, it.size, it.mtime);
             if (s < cur.node->subs.size() && cur.node->subs[s].first == k)
                 stack.push_back({cur.node->subs[s++].second.get(), id});
         }

@@ -30,12 +30,14 @@ public:
 protected:
     bool eventFilter(QObject *o, QEvent *e) override;
     void closeEvent(QCloseEvent *e) override;
+    void showEvent(QShowEvent *e) override;
 
 private:
     void search();
     void onFinished(quint64 id, us::SearchResultPtr result, const QString &error);
     void contextMenu(const QPoint &pos);
     void openSettings();
+    void restartAsAdmin();
     void showSyntax();
     void showAbout();
     QList<int> selectedRows() const;

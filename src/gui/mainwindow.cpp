@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mainwindow.h"
 
+#include "core/platform.h"
+#include "elevate.h"
 #include "resultmodel.h"
 #include "settingsdialog.h"
+#include "theme.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
@@ -25,6 +29,7 @@
 #include <QSettings>
 #include <QStatusBar>
 #include <QTableView>
+#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -53,6 +58,7 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     m_view->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_view->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_view->setShowGrid(false);
+    m_view->setAlternatingRowColors(true);
     m_view->setWordWrap(false);
     m_view->setSortingEnabled(true);
     m_view->setDragEnabled(true);
@@ -74,6 +80,16 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     m_countLabel = new QLabel(this);
     m_indexLabel = new QLabel(this);
     statusBar()->addWidget(m_countLabel, 1);
+#ifdef _WIN32
+    if (!us::isElevated() && m_manager->config().useNtfsMft) {
+        // Like WizTree: whole NTFS drives are read in seconds, but only as administrator.
+        auto *fast = new QToolButton(this);
+        fast->setText(tr("⚡ Fast NTFS indexing: restart as administrator"));
+        fast->setAutoRaise(true);
+        connect(fast, &QToolButton::clicked, this, &MainWindow::restartAsAdmin);
+        statusBar()->addPermanentWidget(fast);
+    }
+#endif
     statusBar()->addPermanentWidget(m_indexLabel);
 
     // Menus
@@ -82,6 +98,15 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     rescan->setShortcut(QKeySequence(Qt::Key_F5));
     QAction *settings = file->addAction(tr("&Settings…"), this, &MainWindow::openSettings);
     settings->setShortcut(QKeySequence::Preferences);
+#ifdef _WIN32
+    file->addSeparator();
+    if (!us::isElevated())
+        file->addAction(tr("Restart as &administrator (fast NTFS indexing)"), this, &MainWindow::restartAsAdmin);
+    QAction *always = file->addAction(tr("Always run as a&dministrator"));
+    always->setCheckable(true);
+    always->setChecked(alwaysRunAsAdmin());
+    connect(always, &QAction::toggled, this, [](bool on) { setAlwaysRunAsAdmin(on); });
+#endif
     file->addSeparator();
     QAction *quit = file->addAction(tr("&Quit"), this, &QWidget::close);
     quit->setShortcut(QKeySequence::Quit);
@@ -108,6 +133,26 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     });
     focus->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_L), QKeySequence(Qt::CTRL | Qt::Key_F)});
 
+    QMenu *view = menuBar()->addMenu(tr("&View"));
+    QMenu *themeMenu = view->addMenu(tr("&Theme"));
+    auto *themes = new QActionGroup(this);
+    const struct {
+        Theme t;
+        const char *label;
+    } choices[] = {{Theme::Dark, QT_TR_NOOP("&Dark")}, {Theme::Light, QT_TR_NOOP("&Light")},
+                   {Theme::System, QT_TR_NOOP("&System")}};
+    for (const auto &c : choices) {
+        QAction *a = themeMenu->addAction(tr(c.label));
+        a->setCheckable(true);
+        a->setChecked(currentTheme() == c.t);
+        a->setData(int(c.t));
+        themes->addAction(a);
+        connect(a, &QAction::triggered, this, [t = c.t] {
+            applyTheme(t);
+            saveTheme(t);
+        });
+    }
+
     QMenu *help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("Search &syntax"), this, &MainWindow::showSyntax)->setShortcut(QKeySequence::HelpContents);
     help->addAction(tr("&About USearch"), this, &MainWindow::showAbout);
@@ -133,6 +178,22 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
 }
 
 MainWindow::~MainWindow() = default;
+
+void MainWindow::showEvent(QShowEvent *e)
+{
+    QMainWindow::showEvent(e);
+    applyTitleBar(this);
+}
+
+void MainWindow::restartAsAdmin()
+{
+    QStringList args = QCoreApplication::arguments().mid(1);
+    if (!relaunchElevated(args))
+        return; // UAC was declined: keep running as we are
+    m_manager->saveNow();
+    close();
+    QCoreApplication::quit();
+}
 
 void MainWindow::closeEvent(QCloseEvent *e)
 {

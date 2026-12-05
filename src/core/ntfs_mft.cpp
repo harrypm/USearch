@@ -10,7 +10,12 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace us {
@@ -32,8 +37,11 @@ struct Run {
 
 struct Rec {
     uint32_t parent = 0xFFFFFFFFu;
-    uint32_t nameOff = 0;
+    uint32_t nameOff = 0;   // into names[pool]
+    uint32_t foldOff = 0;   // into folds[pool]
     uint16_t nameLen = 0;
+    uint16_t foldLen = 0;
+    uint8_t pool = 0;       // which parser thread's string pools hold the name
     uint8_t namePrio = 255; // 0 Win32, 1 POSIX, 2 DOS, 255 none
     uint8_t inUse = 0;
     uint8_t dir = 0;
@@ -108,7 +116,12 @@ bool decodeRuns(const uint8_t *p, const uint8_t *end, std::vector<Run> &runs)
 }
 
 // Parses one fixed-up record; fills the target Rec (the base record).
-void parseRecord(const uint8_t *rec, uint32_t recSize, Rec &r, std::string &pool, bool isBase)
+struct Pools {
+    std::string names;
+    std::string folds;
+};
+
+void parseRecord(const uint8_t *rec, uint32_t recSize, Rec &r, Pools &pool, uint8_t poolId, bool isBase)
 {
     const uint16_t flags = rd<uint16_t>(rec + 0x16);
     if (isBase) {
@@ -144,10 +157,14 @@ void parseRecord(const uint8_t *rec, uint32_t recSize, Rec &r, std::string &pool
                     std::memcpy(wbuf, v + 0x42, nchars * 2u);
                     const std::string utf8 = fromWide(wbuf, nchars);
                     r.parent = uint32_t(rd<uint64_t>(v) & 0xFFFFFFFFFFFFULL);
-                    r.nameOff = uint32_t(pool.size());
+                    r.pool = poolId;
+                    r.nameOff = uint32_t(pool.names.size());
                     r.nameLen = uint16_t(utf8.size());
+                    pool.names += utf8;
+                    r.foldOff = uint32_t(pool.folds.size());
+                    foldInto(utf8, pool.folds); // folded here, on the parser threads
+                    r.foldLen = uint16_t(pool.folds.size() - r.foldOff);
                     r.namePrio = prio;
-                    pool += utf8;
                 }
             }
         } else if (type == 0x80 && nameLength == 0) { // unnamed $DATA
@@ -238,36 +255,109 @@ bool MftReader::scanVolume(const std::string &root, IndexBuilder &b, uint32_t ro
     if (recCount > 0xFFFFFFF0ULL)
         return fail("volume too large");
     std::vector<Rec> recs(static_cast<size_t>(recCount));
-    std::string pool;
-    pool.reserve(size_t(recCount) * 16);
 
-    const int64_t chunkBytes = (int64_t(4) << 20) / clusterSize * clusterSize;
-    std::vector<uint8_t> buf(size_t(std::max<int64_t>(chunkBytes, clusterSize)));
-    uint64_t recNo = 0;
-    for (const Run &run : runs) {
-        int64_t done = 0;
-        const int64_t runBytes = run.clusters * clusterSize;
-        while (done < runBytes && recNo < recCount) {
-            if (cancel && cancel->load())
-                return fail("cancelled");
-            const int64_t n = std::min<int64_t>(int64_t(buf.size()), runBytes - done);
-            if (run.lcn < 0) {
-                std::memset(buf.data(), 0, size_t(n));
-            } else if (!readAt(vol, run.lcn * clusterSize + done, buf.data(), DWORD(n))) {
-                return fail("read error in $MFT");
+    // Pipeline: this thread reads the table in large sequential chunks while
+    // parser threads fix up and decode records. Each base record belongs to one
+    // chunk, so parsers never write the same Rec; extension records (rare) are
+    // copied aside and merged afterwards.
+    const unsigned parsers = std::min(8u, std::max(1u, std::thread::hardware_concurrency()));
+    std::vector<Pools> pools(parsers + 1);
+    const int64_t chunkBytes = std::max<int64_t>((int64_t(8) << 20) / clusterSize * clusterSize, clusterSize);
+    struct Chunk {
+        std::vector<uint8_t> buf;
+        int64_t bytes = 0;
+        uint64_t firstRec = 0;
+    };
+    std::vector<std::unique_ptr<Chunk>> freeList;
+    for (unsigned i = 0; i < parsers * 2; ++i) {
+        auto c = std::make_unique<Chunk>();
+        c->buf.resize(size_t(chunkBytes));
+        freeList.push_back(std::move(c));
+    }
+    std::deque<std::unique_ptr<Chunk>> full;
+    std::mutex mu;
+    std::condition_variable cv;
+    bool readDone = false;
+    std::vector<std::vector<std::pair<uint32_t, std::vector<uint8_t>>>> ext(parsers);
+
+    auto parser = [&](unsigned id) {
+        for (;;) {
+            std::unique_ptr<Chunk> c;
+            {
+                std::unique_lock<std::mutex> l(mu);
+                cv.wait(l, [&] { return !full.empty() || readDone; });
+                if (full.empty())
+                    return;
+                c = std::move(full.front());
+                full.pop_front();
             }
-            for (int64_t p = 0; p + recSize <= n && recNo < recCount; p += recSize, ++recNo) {
-                uint8_t *r = buf.data() + p;
+            uint64_t recNo = c->firstRec;
+            for (int64_t p = 0; p + recSize <= c->bytes && recNo < recCount; p += recSize, ++recNo) {
+                uint8_t *r = c->buf.data() + p;
                 if (!applyFixup(r, recSize))
                     continue;
                 const uint64_t base = rd<uint64_t>(r + 0x20) & 0xFFFFFFFFFFFFULL;
                 if (base == 0)
-                    parseRecord(r, recSize, recs[size_t(recNo)], pool, true);
+                    parseRecord(r, recSize, recs[size_t(recNo)], pools[id], uint8_t(id), true);
                 else if (base < recCount)
-                    parseRecord(r, recSize, recs[size_t(base)], pool, false);
+                    ext[id].emplace_back(uint32_t(base), std::vector<uint8_t>(r, r + recSize));
             }
-            done += n;
+            {
+                std::lock_guard<std::mutex> l(mu);
+                freeList.push_back(std::move(c));
+            }
+            cv.notify_all();
         }
+    };
+    std::vector<std::thread> pool;
+    for (unsigned i = 0; i < parsers; ++i)
+        pool.emplace_back(parser, i);
+
+    std::string readError;
+    uint64_t recNo = 0;
+    for (const Run &run : runs) {
+        int64_t done = 0;
+        const int64_t runBytes = run.clusters * clusterSize;
+        while (done < runBytes && recNo < recCount && readError.empty()) {
+            if (cancel && cancel->load()) {
+                readError = "cancelled";
+                break;
+            }
+            std::unique_ptr<Chunk> c;
+            {
+                std::unique_lock<std::mutex> l(mu);
+                cv.wait(l, [&] { return !freeList.empty(); });
+                c = std::move(freeList.back());
+                freeList.pop_back();
+            }
+            const int64_t n = std::min<int64_t>(chunkBytes, runBytes - done);
+            if (run.lcn < 0)
+                std::memset(c->buf.data(), 0, size_t(n));
+            else if (!readAt(vol, run.lcn * clusterSize + done, c->buf.data(), DWORD(n)))
+                readError = "read error in $MFT";
+            c->bytes = n;
+            c->firstRec = recNo;
+            recNo += uint64_t(n / recSize);
+            done += n;
+            {
+                std::lock_guard<std::mutex> l(mu);
+                full.push_back(std::move(c));
+            }
+            cv.notify_all();
+        }
+    }
+    {
+        std::lock_guard<std::mutex> l(mu);
+        readDone = true;
+    }
+    cv.notify_all();
+    for (std::thread &t : pool)
+        t.join();
+    if (!readError.empty())
+        return fail(readError);
+    for (auto &list : ext) {
+        for (auto &e : list)
+            parseRecord(e.second.data(), recSize, recs[e.first], pools[parsers], uint8_t(parsers), false);
     }
 
     // Child lists (counting sort by parent).
@@ -298,8 +388,9 @@ bool MftReader::scanVolume(const std::string &root, IndexBuilder &b, uint32_t ro
     struct Pending {
         uint32_t rec;
         uint32_t id;
-        std::string path;
+        std::string path; // only kept when exclude rules need it
     };
+    const bool checkExcludes = scanner.hasExcludes();
     std::vector<Pending> stack;
     stack.push_back({kRoot, rootId, root});
     FsItem item;
@@ -311,17 +402,24 @@ bool MftReader::scanVolume(const std::string &root, IndexBuilder &b, uint32_t ro
         for (uint32_t k = start[cur.rec]; k < start[cur.rec + 1]; ++k) {
             const uint32_t c = kids[k];
             const Rec &r = recs[c];
-            item.name.assign(pool, r.nameOff, r.nameLen);
-            item.dir = r.dir;
-            item.hidden = r.attrs & FILE_ATTRIBUTE_HIDDEN;
-            item.size = r.dir ? 0 : std::max<int64_t>(0, r.size);
-            item.mtime = r.mtime;
+            const Pools &pl = pools[r.pool];
+            const std::string_view name(pl.names.data() + r.nameOff, r.nameLen);
+            const std::string_view folded(pl.folds.data() + r.foldOff, r.foldLen);
+            const bool hidden = r.attrs & FILE_ATTRIBUTE_HIDDEN;
+            const int64_t size = r.dir ? 0 : std::max<int64_t>(0, r.size);
             std::string full;
-            if (r.dir)
-                full = joinPath(cur.path, item.name);
-            if (scanner.isExcluded(full, item))
-                continue;
-            const uint32_t id = b.add(cur.id, item.name, item.dir, item.size, item.mtime, item.hidden);
+            if (checkExcludes) {
+                item.name.assign(name);
+                item.folded.assign(folded);
+                item.dir = r.dir;
+                item.hidden = hidden;
+                if (r.dir)
+                    full = joinPath(cur.path, name);
+                if (scanner.isExcluded(full, item))
+                    continue;
+            }
+            const uint8_t flags = uint8_t((r.dir ? kIsDir : 0) | (hidden ? kIsHidden : 0));
+            const uint32_t id = b.addFolded(cur.id, name, folded, flags, size, r.mtime);
             if (r.dir)
                 stack.push_back({c, id, std::move(full)});
         }

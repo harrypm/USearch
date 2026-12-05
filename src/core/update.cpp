@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "update.h"
 
+#include <algorithm>
 #include <unordered_map>
 
 namespace us {
@@ -99,6 +100,8 @@ std::shared_ptr<Index> applyRefresh(const Index &old, const std::vector<RefreshR
     }
 
     IndexBuilder b;
+    // Old id -> new id for entries copied unchanged; everything else is "fresh".
+    std::vector<uint32_t> oldToNew(n, kNoParent);
     struct Pending {
         uint32_t oldId;
         uint32_t newId;
@@ -109,6 +112,7 @@ std::shared_ptr<Index> applyRefresh(const Index &old, const std::vector<RefreshR
     size_t reread = 0;
     for (uint32_t r : old.roots) {
         const uint32_t nr = b.addRoot(old.name(r), old.entries[r].mtime);
+        oldToNew[r] = nr;
         stack.push_back({r, nr, std::string(old.name(r))});
         while (!stack.empty()) {
             if (scanner.cancelled())
@@ -151,6 +155,7 @@ std::shared_ptr<Index> applyRefresh(const Index &old, const std::vector<RefreshR
                 const uint32_t id = b.addFolded(cur.newId, old.name(c), old.foldedName(c),
                                                 uint8_t(e.flags & ~kIsRoot),
                                                 (e.flags & kIsDir) ? 0 : e.size, e.mtime);
+                oldToNew[c] = id;
                 if (e.flags & kIsDir)
                     stack.push_back({c, id, joinPath(cur.path, old.name(c))});
             }
@@ -158,7 +163,36 @@ std::shared_ptr<Index> applyRefresh(const Index &old, const std::vector<RefreshR
     }
     if (foldersReRead)
         *foldersReRead = reread;
-    return b.finish();
+
+    // Name order without re-sorting everything: the copied entries keep the old
+    // order; only the fresh ones are sorted, then the two lists are merged.
+    const Index &cur = b.current();
+    const size_t total = cur.size();
+    std::vector<uint8_t> copied(total, 0);
+    std::vector<uint32_t> kept;
+    kept.reserve(total);
+    for (uint32_t id : old.byName) {
+        const uint32_t m = oldToNew[id];
+        if (m != kNoParent) {
+            kept.push_back(m);
+            copied[m] = 1;
+        }
+    }
+    std::vector<uint32_t> fresh;
+    for (uint32_t i = 0; i < total; ++i) {
+        if (!copied[i])
+            fresh.push_back(i);
+    }
+    sortByName(cur, fresh);
+    std::vector<uint32_t> order(total);
+    std::merge(kept.begin(), kept.end(), fresh.begin(), fresh.end(), order.begin(),
+               [&cur](uint32_t a, uint32_t b) {
+                   const int c = cur.foldedName(a).compare(cur.foldedName(b));
+                   if (c != 0)
+                       return c < 0;
+                   return cur.name(a) < cur.name(b);
+               });
+    return b.finish(&order);
 }
 
 } // namespace us

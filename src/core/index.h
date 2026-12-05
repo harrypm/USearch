@@ -42,6 +42,8 @@ struct Entry {
 
 // Case folding used for case-insensitive matching (UTF-8 in, UTF-8 out).
 std::string foldCase(std::string_view utf8);
+// Appends the folded form of utf8 to out (no temporary for plain ASCII).
+void foldInto(std::string_view utf8, std::string &out);
 
 class Index {
 public:
@@ -90,12 +92,18 @@ public:
     uint32_t addFolded(uint32_t parent, std::string_view name, std::string_view foldedName,
                        uint8_t flags, int64_t size, int64_t mtime);
     size_t count() const { return m_index->entries.size(); }
+    // The index being built (entries and names so far; byName not set yet).
+    const Index &current() const { return *m_index; }
     // Sums folder sizes, sorts by name and returns the finished index.
-    std::shared_ptr<Index> finish();
+    // presorted: an already name-sorted id list (live updates merge the old order).
+    std::shared_ptr<Index> finish(std::vector<uint32_t> *presorted = nullptr);
 
 private:
     std::shared_ptr<Index> m_index;
 };
+
+// Sorts entry ids by folded name, then name (stable), on all cores.
+void sortByName(const Index &ix, std::vector<uint32_t> &ids);
 
 // Unicode NFC form of a UTF-8 string (unchanged when it is plain ASCII).
 std::string toNfc(std::string_view utf8);

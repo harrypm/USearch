@@ -6,6 +6,7 @@
 #include "core/indexmanager.h"
 #include "gui/mainwindow.h"
 #include "gui/resultmodel.h"
+#include "gui/theme.h"
 
 #include <QApplication>
 #include <QLineEdit>
@@ -65,6 +66,20 @@ private Q_SLOTS:
         QTest::keyClicks(w.searchEdit(), QStringLiteral("nothing_matches_this"));
         QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 0, 5000);
         w.close();
+    }
+
+    void themes()
+    {
+        applyTheme(Theme::Dark);
+        QVERIFY(QApplication::palette().color(QPalette::Window).lightness() < 80);
+        QVERIFY(QApplication::palette().color(QPalette::Text).lightness() > 180);
+        QCOMPARE(currentTheme(), Theme::Dark);
+        applyTheme(Theme::Light);
+        QVERIFY(QApplication::palette().color(QPalette::Window).lightness() > 150);
+        applyTheme(Theme::System);
+        QCOMPARE(currentTheme(), Theme::System);
+        QCOMPARE(themeFromString(themeToString(Theme::Light)), Theme::Light);
+        QCOMPARE(themeFromString(QStringLiteral("garbage")), Theme::Dark);
     }
 };
 

@@ -56,8 +56,13 @@ add_executable(usearch WIN32 MACOSX_BUNDLE
   src/gui/mainwindow.cpp
   src/gui/resultmodel.cpp
   src/gui/settingsdialog.cpp
+  src/gui/theme.cpp
+  src/gui/elevate.cpp
 )
 target_link_libraries(usearch PRIVATE usearch_core Qt6::Widgets)
+if(WIN32)
+  target_link_libraries(usearch PRIVATE dwmapi shell32)
+endif()
 set_target_properties(usearch PROPERTIES
   MACOSX_BUNDLE_BUNDLE_NAME USearch
   MACOSX_BUNDLE_GUI_IDENTIFIER org.usearch.USearch

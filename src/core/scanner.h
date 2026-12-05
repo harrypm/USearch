@@ -14,6 +14,7 @@ namespace us {
 
 struct FsItem {
     std::string name;
+    std::string folded; // filled by the scanner's worker threads
     bool dir = false;
     bool hidden = false;
     bool link = false; // symlink / junction: listed, never followed
@@ -41,6 +42,8 @@ public:
     static bool statPath(const std::string &path, FsItem &out);
 
     bool isExcluded(const std::string &fullPath, const FsItem &item) const;
+    // False when no exclude rule is set (lets fast paths skip building paths).
+    bool hasExcludes() const;
     bool cancelled() const { return m_cancel && m_cancel->load(std::memory_order_relaxed); }
 
     // Roots that were read from the NTFS master file table in the last scanAll.
