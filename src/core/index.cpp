@@ -27,8 +27,25 @@ std::string foldCase(std::string_view s)
         }
         return out;
     }
-    const QByteArray b = QString::fromUtf8(s.data(), qsizetype(s.size())).toCaseFolded().toUtf8();
+    // NFC so decomposed names (macOS) and composed typing (everywhere) compare equal.
+    const QByteArray b = QString::fromUtf8(s.data(), qsizetype(s.size()))
+                             .normalized(QString::NormalizationForm_C)
+                             .toCaseFolded()
+                             .toUtf8();
     return std::string(b.constData(), size_t(b.size()));
+}
+
+std::string toNfc(std::string_view s)
+{
+    for (unsigned char c : s) {
+        if (c >= 0x80) {
+            const QByteArray b = QString::fromUtf8(s.data(), qsizetype(s.size()))
+                                     .normalized(QString::NormalizationForm_C)
+                                     .toUtf8();
+            return std::string(b.constData(), size_t(b.size()));
+        }
+    }
+    return std::string(s);
 }
 
 std::string joinPath(std::string_view dir, std::string_view name)

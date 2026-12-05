@@ -39,6 +39,7 @@ inline void makeFile(const QString &path, qint64 size, const QDateTime &mtime = 
         f.write(chunk.constData(), n);
         left -= n;
     }
+    f.flush(); // on Linux a write flushed at close() would reset the time
     if (mtime.isValid())
         QVERIFY(f.setFileTime(mtime, QFileDevice::FileModificationTime));
     f.close();

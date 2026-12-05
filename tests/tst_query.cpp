@@ -11,6 +11,11 @@
 using namespace us;
 using namespace testutil;
 
+// "Café menu.txt" with a decomposed é (e + U+0301), as macOS stores names.
+static const char kNfdName[] = "Cafe\xCC\x81" " menu.txt";
+static const char kNfcQuery[] = "caf\xC3\xA9";
+static const char kNfdQuery[] = "cafe\xCC\x81";
+
 class TestQuery : public QObject {
     Q_OBJECT
 private:
@@ -40,9 +45,10 @@ private Q_SLOTS:
         b.add(docs, "notes.txt", false, 0, y2024, true);
         b.add(r, "Movie (2020).mkv", false, 700 << 20, y2023, false);
         b.add(r, "\xC3\xBCn\xC3\xAF" "code Stra\xC3\x9F" "e.txt", false, 10, y2024, false); // ünïcode Straße.txt
+        b.add(r, kNfdName, false, 1, y2024, false); // decomposed name, as macOS stores it
         m_ix = b.finish();
-        QCOMPARE(m_ix->size(), size_t(12));
-        QCOMPARE(m_ix->fileCount, uint64_t(8));
+        QCOMPARE(m_ix->size(), size_t(13));
+        QCOMPARE(m_ix->fileCount, uint64_t(9));
         QCOMPARE(m_ix->folderCount, uint64_t(3));
     }
 
@@ -90,6 +96,8 @@ private Q_SLOTS:
         row("path: modifier", "path:music mp3", {"a.mp3", "Help.mp3"});
         row("regex:", "regex:\"^[ab]\\.(mp3|flac)$\"", {"a.mp3", "b.FLAC"});
         row("exact:", "exact:report.docx", {"Report.docx"});
+        row("NFC query finds NFD name", kNfcQuery, {kNfdName});
+        row("NFD query finds NFD name", kNfdQuery, {kNfdName});
         row("no match", "zzzz", {});
     }
 
@@ -159,7 +167,7 @@ private Q_SLOTS:
         r = find(m_ix, QStringLiteral("ext:mp3;txt"), {}, SortKey::Path, false);
         // root < Docs < Music < Music/Beatles
         QStringList byPath = names(*m_ix, r);
-        QCOMPARE(byPath, QStringList({"\xC3\xBCn\xC3\xAF" "code Stra\xC3\x9F" "e.txt", "notes.txt", "a.mp3", "Help.mp3"}));
+        QCOMPARE(byPath, QStringList({kNfdName, "\xC3\xBCn\xC3\xAF" "code Stra\xC3\x9F" "e.txt", "notes.txt", "a.mp3", "Help.mp3"}));
         r = find(m_ix, QStringLiteral("mp3"), {}, SortKey::Name, true);
         QCOMPARE(names(*m_ix, r), QStringList({"Help.mp3", "a.mp3"}));
         r = find(m_ix, QStringLiteral("file:"), {}, SortKey::Type, false);
@@ -206,10 +214,11 @@ private Q_SLOTS:
         qInfo("search '12 ext:jpg': %zu results, all cores %lld ms, one core %lld ms", multi.ids.size(), multiMs, t.elapsed());
         QCOMPARE(multi.ids, single.ids);
         QVERIFY(multi.ids.size() > 1000);
-        auto pathQ = Query::parse(QStringLiteral("folder_1/file_2"), {});
+        auto pathQ = Query::parse(QStringLiteral("1/file_2"), {});
         t.restart();
         const SearchResult p = runSearch(ix, *pathQ, SortKey::Name, false);
         qInfo("path search: %zu results in %lld ms", p.ids.size(), t.elapsed());
+        QVERIFY(!p.ids.empty());
         t.restart();
         const SearchResult all = runSearch(ix, *Query::parse(QString(), {}), SortKey::Path, false);
         qInfo("match all sorted by path: %lld ms", t.elapsed());

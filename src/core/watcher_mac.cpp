@@ -79,7 +79,7 @@ private:
         char **paths = static_cast<char **>(eventPaths);
         std::set<std::pair<std::string, bool>> changed;
         for (size_t i = 0; i < n; ++i) {
-            std::string p = paths[i];
+            std::string p = toNfc(paths[i]); // index names are NFC
             while (p.size() > 1 && p.back() == '/')
                 p.pop_back();
             // Map the real path (/private/var/...) back to the root as configured (/var/...).

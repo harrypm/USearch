@@ -137,6 +137,7 @@ bool hasPathSep(const QString &s)
 
 NodePtr textTerm(QString s, const Flags &f, QString *err)
 {
+    s = s.normalized(QString::NormalizationForm_C);
     const bool onPath = f.matchPath || (!f.regex && hasPathSep(s));
 #ifdef _WIN32
     if (onPath && !f.regex)

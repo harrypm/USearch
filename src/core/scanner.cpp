@@ -68,8 +68,13 @@ Scanner::Scanner(const IndexConfig &config, const std::atomic<bool> *cancel, Pro
     , m_progress(std::move(progress))
 {
     for (const QString &p : config.excludePaths) {
-        if (!p.trimmed().isEmpty())
-            m_excludePaths.push_back(foldCase(normalizePath(p)));
+        if (p.trimmed().isEmpty())
+            continue;
+#if defined(_WIN32) || defined(__APPLE__)
+        m_excludePaths.push_back(foldCase(normalizePath(p))); // case-insensitive file systems
+#else
+        m_excludePaths.push_back(normalizePath(p));
+#endif
     }
     for (const QString &n : config.excludeNames) {
         for (const QString &part : n.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
@@ -318,7 +323,11 @@ bool Scanner::listDir(const std::string &path, std::vector<FsItem> &out)
             continue;
         struct stat st;
         FsItem it;
+#ifdef __APPLE__
+        it.name = toNfc(n); // macOS file systems hand out decomposed (NFD) names
+#else
         it.name = n;
+#endif
         it.hidden = n[0] == '.';
         if (fstatat(fd, n, &st, AT_SYMLINK_NOFOLLOW) == 0) {
             it.dir = S_ISDIR(st.st_mode);

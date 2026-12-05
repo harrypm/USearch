@@ -97,6 +97,9 @@ private:
     std::shared_ptr<Index> m_index;
 };
 
+// Unicode NFC form of a UTF-8 string (unchanged when it is plain ASCII).
+std::string toNfc(std::string_view utf8);
+
 // Joins a directory path and a name with the native separator.
 std::string joinPath(std::string_view dir, std::string_view name);
 
