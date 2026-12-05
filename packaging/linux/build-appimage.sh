@@ -4,9 +4,11 @@
 # Uses linuxdeploy + linuxdeploy-plugin-qt (bundles Qt and its plugins).
 # CI containers have no FUSE, so the tools run in extract-and-run mode.
 set -eu
-BUILD="$1"
 VERSION="$2"
-OUT="$3"
+mkdir -p "$3"
+# Absolute paths: linuxdeploy runs from a temporary folder.
+BUILD="$(cd "$1" && pwd)"
+OUT="$(cd "$3" && pwd)"
 ARCH="$(uname -m)" # x86_64 or aarch64
 WORK="$(mktemp -d)"
 APPDIR="$WORK/AppDir"
