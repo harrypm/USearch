@@ -1,0 +1,221 @@
+name: Release
+
+# Builds every download on the local Forgejo runners:
+#   Linux x86_64 / aarch64 : usearch_<v>_linux_<arch>.deb and .AppImage
+#   Windows x86_64         : usearch_<v>_windows_x86_64_setup.exe (per-user installer)
+#                            usearch_<v>_windows_x86_64_portable.zip
+#   macOS                  : usearch_<v>_macos_<x86_64|arm64|universal>.app.zip
+# A tag vX.Y.Z (matching project(VERSION) in CMakeLists.txt) publishes a release
+# with SHA256SUMS.txt and the notes in docs/release-notes/vX.Y.Z.md.
+# Run it by hand (workflow_dispatch) to build the packages as artifacts only.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          v="$(sed -nE 's/^project\(USearch VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)"
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "v$v" != "${GITHUB_REF_NAME}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match CMakeLists.txt version $v"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x86_64
+            deb: amd64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            deb: arm64
+    runs-on: ${{ matrix.os }}
+    env:
+      V: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt 6 and packaging tools
+        run: |
+          SUDO=""; [ "$(id -u)" != 0 ] && SUDO=sudo
+          $SUDO apt-get update -q
+          $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            cmake ninja-build g++ qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins qt6-wayland \
+            libgl1-mesa-dev dpkg-dev file curl ca-certificates
+      - name: Build and test
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+      - name: .deb
+        run: |
+          (cd build && cpack -G DEB)
+          mkdir -p dist
+          mv build/usearch_*.deb "dist/usearch_${V}_linux_${{ matrix.deb }}.deb"
+          dpkg-deb --info "dist/usearch_${V}_linux_${{ matrix.deb }}.deb"
+          dpkg-deb --contents "dist/usearch_${V}_linux_${{ matrix.deb }}.deb"
+      - name: Install the .deb and run it
+        run: |
+          SUDO=""; [ "$(id -u)" != 0 ] && SUDO=sudo
+          $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q "./dist/usearch_${V}_linux_${{ matrix.deb }}.deb"
+          usearch-cli --version
+          mkdir -p /tmp/us-demo/a && echo hi > /tmp/us-demo/a/hello.txt
+          usearch-cli --root /tmp/us-demo --count hello | grep -qx 1
+      - name: .AppImage
+        run: |
+          sh packaging/linux/build-appimage.sh build "$V" dist
+          cd /tmp && rm -rf squashfs-root
+          "$GITHUB_WORKSPACE/dist/usearch_${V}_linux_${{ matrix.arch }}.AppImage" --appimage-extract >/dev/null
+          LD_LIBRARY_PATH=/tmp/squashfs-root/usr/lib /tmp/squashfs-root/usr/bin/usearch-cli --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/*
+
+  windows:
+    needs: version
+    name: Windows x86_64
+    runs-on: windows-latest
+    env:
+      V: ${{ needs.version.outputs.version }}
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          cache: true
+          install: >-
+            zip
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-tools
+      - name: Build and test
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+      - name: Deploy (Qt and runtime DLLs next to the exe)
+        run: |
+          mkdir -p deploy dist
+          cp build/usearch.exe build/usearch-cli.exe LICENSE README.md deploy/
+          windeployqt6 --release --no-translations --no-system-d3d-compiler --no-opengl-sw deploy/usearch.exe
+          for dll in $(ldd deploy/usearch.exe deploy/usearch-cli.exe | awk '/ucrt64/ {print $3}' | sort -u); do cp -n "$dll" deploy/; done
+          # The deployed copy must run with nothing from MSYS2 on PATH.
+          PATH=/c/Windows/System32 ./deploy/usearch-cli.exe --version
+      - name: Portable zip
+        run: |
+          (cd deploy && zip -qr "../dist/usearch_${V}_windows_x86_64_portable.zip" .)
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DVersion=$env:V" "/DSrc=$PWD\deploy" "/DOut=$PWD\dist" packaging\windows\usearch.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: dist/*
+
+  macos:
+    needs: version
+    name: macOS (x86_64, arm64, universal)
+    runs-on: macos-15-intel
+    env:
+      V: ${{ needs.version.outputs.version }}
+      QT_VERSION: 6.8.3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt 6 (universal), CMake and Ninja
+        run: |
+          TOOLS="${RUNNER_TOOL_CACHE:-$HOME/.cache/usearch-tools}"
+          mkdir -p "$TOOLS"
+          python3 -m venv "$TOOLS/venv"
+          "$TOOLS/venv/bin/pip" install -q --upgrade pip
+          "$TOOLS/venv/bin/pip" install -q cmake ninja aqtinstall
+          if [ ! -d "$TOOLS/qt/$QT_VERSION/macos" ]; then
+            "$TOOLS/venv/bin/aqt" install-qt mac desktop "$QT_VERSION" clang_64 -O "$TOOLS/qt"
+          fi
+          echo "$TOOLS/venv/bin" >> "$GITHUB_PATH"
+          echo "QT_PREFIX=$TOOLS/qt/$QT_VERSION/macos" >> "$GITHUB_ENV"
+      - name: Universal (tested on this Mac)
+        run: sh packaging/macos/build-app.sh universal "$V" "$QT_PREFIX" dist
+      - name: x86_64
+        run: sh packaging/macos/build-app.sh x86_64 "$V" "$QT_PREFIX" dist
+      - name: arm64
+        run: sh packaging/macos/build-app.sh arm64 "$V" "$QT_PREFIX" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/*
+
+  publish:
+    needs: [version, linux, windows, macos]
+    runs-on: ubuntu-24.04
+    env:
+      V: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: usearch-${{ env.V }}-all
+          path: dist/*
+      - name: Publish the release (tags only)
+        if: github.ref_type == 'tag'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          API="${GITHUB_SERVER_URL}/api/v1/repos/${GITHUB_REPOSITORY}"
+          NOTES="docs/release-notes/${GITHUB_REF_NAME}.md"
+          python3 - "$NOTES" dist > body.json <<'PY'
+          import json, os, sys
+          notes_path, dist = sys.argv[1], sys.argv[2]
+          notes = open(notes_path, encoding="utf-8").read().strip() if os.path.exists(notes_path) else ""
+          files = sorted(f for f in os.listdir(dist) if f != "SHA256SUMS.txt")
+          def pick(word):
+              return [f for f in files if word in f]
+          rows = [("Windows (installer)", pick("_setup.exe")), ("Windows (portable)", pick("_portable.zip")),
+                  ("Linux (.deb)", pick(".deb")), ("Linux (AppImage)", pick(".AppImage")),
+                  ("macOS", pick(".app.zip"))]
+          table = "## Downloads\n\n| Platform | Files |\n|---|---|\n" + "\n".join(
+              f"| {name} | " + "<br>".join(f"`{f}`" for f in fs) + " |" for name, fs in rows if fs)
+          table += "\n\nCheck a download against `SHA256SUMS.txt`. macOS builds are unsigned: the first time, right-click USearch.app → Open."
+          tag = os.environ["GITHUB_REF_NAME"]
+          print(json.dumps({"tag_name": tag, "name": f"USearch {tag}", "body": (notes + "\n\n" + table).strip()}))
+          PY
+          id=$(curl -fsS -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+                 -d @body.json "$API/releases" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+          for f in dist/*; do
+            curl -fsS -H "Authorization: token $TOKEN" -F "attachment=@$f" \
+              "$API/releases/$id/assets?name=$(basename "$f")" > /dev/null
+            echo "uploaded $(basename "$f")"
+          done

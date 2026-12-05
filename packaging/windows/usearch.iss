@@ -1,0 +1,57 @@
+; USearch Windows setup (Inno Setup 6). Per-user install, no admin prompt:
+;   %LOCALAPPDATA%\Programs\USearch
+; The saved index and settings live outside the program folder
+; (%LOCALAPPDATA%\USearch and HKCU\Software\USearch) and survive updates and uninstalling.
+; Build (CI: .github/workflows/release.yml):
+;   ISCC /DVersion=0.1.0 /DSrc=<deployed folder with usearch.exe> /DOut=<folder> packaging\windows\usearch.iss
+
+#ifndef Version
+  #define Version "0.0.0"
+#endif
+#ifndef Src
+  #define Src "..\..\build-ucrt"
+#endif
+#ifndef Out
+  #define Out "."
+#endif
+
+[Setup]
+AppId={{E49022C9-D73C-47F7-8E1D-97B84FB11814}
+AppName=USearch
+AppVerName=USearch {#Version}
+AppVersion={#Version}
+AppComments=Universal Search: instant file name search
+VersionInfoVersion={#Version}
+DefaultDirName={localappdata}\Programs\USearch
+DefaultGroupName=USearch
+DisableProgramGroupPage=yes
+DisableDirPage=auto
+DisableReadyPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir={#Out}
+OutputBaseFilename=usearch_{#Version}_windows_x86_64_setup
+SetupIconFile=..\..\assets\icons\usearch.ico
+UninstallDisplayIcon={app}\usearch.exe
+UninstallDisplayName=USearch - Universal Search
+LicenseFile=..\..\LICENSE
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+CloseApplications=force
+RestartApplications=no
+SetupLogging=yes
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
+
+[Files]
+Source: "{#Src}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\USearch"; Filename: "{app}\usearch.exe"; Comment: "Instant file name search"
+Name: "{autodesktop}\USearch"; Filename: "{app}\usearch.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\usearch.exe"; Description: "Start USearch"; Flags: nowait postinstall skipifsilent
