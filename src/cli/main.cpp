@@ -12,10 +12,12 @@
 #include "core/scanner.h"
 #include "core/search.h"
 #include "core/update.h"
+#include "core/updater.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QEventLoop>
 
 #include <cstdio>
 #include <cstring>
@@ -59,9 +61,59 @@ int main(int argc, char **argv)
     QCommandLineOption pwStdin(QStringLiteral("password-stdin"), QStringLiteral("Read the master password for an encrypted index from the first line of stdin."));
     QCommandLineOption keyFile(QStringLiteral("key-file"), QStringLiteral("Key file for an encrypted index."), QStringLiteral("file"));
     QCommandLineOption benchUpdate(QStringLiteral("bench-update"), QStringLiteral("Time one live update (re-reading the first root folder) and exit."));
-    p.addOptions({root, exclude, excludeName, db, rescan, noMft, matchCase, matchPath, regex, sort, desc, limit, count, stats, benchUpdate, pwStdin, keyFile});
+    QCommandLineOption checkUpdate(QStringLiteral("check-update"), QStringLiteral("Say whether a newer USearch is out, then exit."));
+    QCommandLineOption doUpdate(QStringLiteral("update"),
+                                QStringLiteral("Download, check and install the newest USearch for this copy, then exit "
+                                               "(close the USearch window first)."));
+    p.addOptions({root, exclude, excludeName, db, rescan, noMft, matchCase, matchPath, regex, sort, desc, limit, count, stats, benchUpdate, pwStdin, keyFile, checkUpdate, doUpdate});
     p.addPositionalArgument(QStringLiteral("query"), QStringLiteral("Search text (all arguments are joined)."));
     p.process(app);
+
+    if (p.isSet(checkUpdate) || p.isSet(doUpdate)) {
+        auto say = [](const QString &s) { std::printf("%s\n", s.toUtf8().constData()); };
+        Updater up;
+        say(QStringLiteral("USearch %1, %2").arg(currentVersion(), up.package().describe()));
+        say(QStringLiteral("source: %1").arg(up.source()));
+        QEventLoop loop;
+        ReleaseInfo found;
+        bool available = false;
+        bool ok = false;
+        QObject::connect(&up, &Updater::checkFinished, &loop,
+                         [&](bool o, bool avail, const ReleaseInfo &info, const QString &msg) {
+                             ok = o;
+                             available = avail;
+                             found = info;
+                             say(msg);
+                             loop.quit();
+                         });
+        up.check(true);
+        loop.exec();
+        if (!ok)
+            return 2;
+        if (!available || p.isSet(checkUpdate))
+            return 0;
+        if (!up.package().canInstall()) {
+            say(QObject::tr("This is a development build: install the release package instead."));
+            return 2;
+        }
+        say(QStringLiteral("downloading %1").arg(found.assetName));
+        QObject::connect(&up, &Updater::downloadFinished, &loop, [&](bool o, const QString &msg) {
+            ok = o;
+            say(msg);
+            loop.quit();
+        });
+        up.download(found);
+        loop.exec();
+        if (!ok)
+            return 2;
+        QString err;
+        if (!up.launchInstall(QCoreApplication::applicationPid(), false, &err)) {
+            say(err);
+            return 2;
+        }
+        say(QStringLiteral("installing in the background once this exits (log: %1)").arg(up.logPath()));
+        return 0;
+    }
 
     IndexConfig cfg;
     if (p.isSet(root)) {

@@ -1,6 +1,6 @@
 name: Release
 
-# Builds every download on the local Forgejo runners:
+# Builds every download (GitHub-hosted runners, or the local Forgejo runners with the same labels):
 #   Linux x86_64 / aarch64 : usearch_<v>_linux_<arch>.deb and .AppImage
 #   Windows x86_64         : usearch_<v>_windows_x86_64_setup.exe (per-user installer)
 #                            usearch_<v>_windows_x86_64_portable.zip
@@ -12,6 +12,9 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   version:
@@ -55,7 +58,7 @@ jobs:
             libgl1-mesa-dev dpkg-dev file curl ca-certificates
       - name: Build and test
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DUSEARCH_RELEASE_PACKAGE=ON
           cmake --build build
           ctest --test-dir build --output-on-failure
       - name: .deb
@@ -108,7 +111,7 @@ jobs:
             mingw-w64-ucrt-x86_64-qt6-tools
       - name: Build and test
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DUSEARCH_RELEASE_PACKAGE=ON
           cmake --build build
           ctest --test-dir build --output-on-failure
       - name: Deploy (Qt and runtime DLLs next to the exe)
@@ -193,8 +196,8 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          API="${GITHUB_SERVER_URL}/api/v1/repos/${GITHUB_REPOSITORY}"
           NOTES="docs/release-notes/${GITHUB_REF_NAME}.md"
           python3 - "$NOTES" dist > body.json <<'PY'
           import json, os, sys
@@ -212,6 +215,12 @@ jobs:
           tag = os.environ["GITHUB_REF_NAME"]
           print(json.dumps({"tag_name": tag, "name": f"USearch {tag}", "body": (notes + "\n\n" + table).strip()}))
           PY
+          if [ "$GITHUB_SERVER_URL" = "https://github.com" ]; then
+            python3 -c 'import json; print(json.load(open("body.json"))["body"])' > body.md
+            gh release create "$GITHUB_REF_NAME" dist/* --title "USearch $GITHUB_REF_NAME" --notes-file body.md
+            exit 0
+          fi
+          API="${GITHUB_SERVER_URL}/api/v1/repos/${GITHUB_REPOSITORY}"
           id=$(curl -fsS -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
                  -d @body.json "$API/releases" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
           for f in dist/*; do

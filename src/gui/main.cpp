@@ -13,6 +13,7 @@
 #include <QIcon>
 #include <QLineEdit>
 #include <QTimer>
+#include <QToolButton>
 
 int main(int argc, char **argv)
 {
@@ -109,6 +110,11 @@ int main(int argc, char **argv)
         // For the README: wait until the scan is done and the results are shown, then
         // save the window (only its own pixels, nothing else on the screen) and quit.
         const QString file = p.value(shot);
+        // Documentation pictures: leave out the "restart as administrator" offer.
+        for (QToolButton *b : w.findChildren<QToolButton *>()) {
+            if (b->text().startsWith(QChar(0x26A1)))
+                b->hide();
+        }
         const bool check = p.isSet(shotDupes);
         auto *poll = new QTimer(&w);
         QObject::connect(poll, &QTimer::timeout, &w, [&w, &manager, poll, file, check] {

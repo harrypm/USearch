@@ -3,6 +3,7 @@
 #pragma once
 
 #include "core/config.h"
+#include "core/updater.h"
 
 #include <QDialog>
 
@@ -21,6 +22,7 @@ public:
     us::IndexConfig config() const;
     us::PrivacyConfig privacy() const;
     bool changePasswordRequested() const { return m_changePasswordRequested; }
+    us::UpdateSettings updates() const;
 
 private:
     QListWidget *m_roots;
@@ -34,6 +36,9 @@ private:
     QCheckBox *m_encrypt;
     QComboBox *m_strength;
     QPushButton *m_changePw;
+    QCheckBox *m_checkDaily;
+    QCheckBox *m_autoInstall;
+    QLineEdit *m_updateSource;
     us::PrivacyConfig m_privacy;
     bool m_changePasswordRequested = false;
 };

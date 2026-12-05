@@ -132,6 +132,31 @@ SettingsDialog::SettingsDialog(const IndexConfig &c, const PrivacyConfig &p, con
     syncPrivacy();
     v->addWidget(priv);
 
+    auto *upd = new QGroupBox(tr("Updates"), this);
+    auto *uv = new QVBoxLayout(upd);
+    const UpdateSettings saved = UpdateSettings::load();
+    const PackageKind pkg = detectPackage();
+    m_checkDaily = new QCheckBox(tr("Check for updates once a day and tell me"), upd);
+    m_checkDaily->setChecked(saved.checkDaily);
+    m_autoInstall = new QCheckBox(tr("Always install updates automatically (download in the background, install when USearch closes)"), upd);
+    m_autoInstall->setChecked(saved.autoInstall);
+    m_autoInstall->setEnabled(pkg.canInstall());
+    auto *srcRow = new QHBoxLayout;
+    m_updateSource = new QLineEdit(saved.source, upd);
+    m_updateSource->setPlaceholderText(defaultUpdateSource());
+    m_updateSource->setToolTip(tr("Releases API that returns a JSON list (Forgejo/Gitea or GitHub). Empty = built-in."));
+    srcRow->addWidget(new QLabel(tr("Source:"), upd));
+    srcRow->addWidget(m_updateSource, 1);
+    auto *copy = new QLabel(tr("This copy: USearch %1 · %2. Downloads are checked against the release's SHA256SUMS.txt.")
+                                .arg(currentVersion(), pkg.describe()),
+                            upd);
+    copy->setWordWrap(true);
+    uv->addWidget(m_checkDaily);
+    uv->addWidget(m_autoInstall);
+    uv->addLayout(srcRow);
+    uv->addWidget(copy);
+    v->addWidget(upd);
+
     if (!status.isEmpty()) {
         auto *info = new QLabel(status, this);
         info->setWordWrap(true);
@@ -160,6 +185,15 @@ IndexConfig SettingsDialog::config() const
     c.watch = m_watch->isChecked();
     c.rescanMinutes = m_rescan->value();
     return c;
+}
+
+UpdateSettings SettingsDialog::updates() const
+{
+    UpdateSettings u;
+    u.checkDaily = m_checkDaily->isChecked();
+    u.autoInstall = m_autoInstall->isChecked();
+    u.source = m_updateSource->text().trimmed();
+    return u;
 }
 
 PrivacyConfig SettingsDialog::privacy() const

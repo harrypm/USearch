@@ -4,6 +4,7 @@
 
 #include "core/indexmanager.h"
 #include "core/searchcontroller.h"
+#include "core/updater.h"
 
 #include <QMainWindow>
 
@@ -11,6 +12,7 @@ class QAction;
 class QLabel;
 class QLineEdit;
 class QTableView;
+class QToolButton;
 class ResultModel;
 
 class MainWindow : public QMainWindow {
@@ -28,6 +30,7 @@ public:
     QStringList pins() const { return m_pins; }
     void setPinsForTest(const QStringList &p);
     bool runContentCheck(bool showDialogs);
+    us::Updater *updater() const { return m_updater; }
 
     void openRow(int row);
     void showInFolder(int row);
@@ -43,6 +46,11 @@ private:
     void togglePins(const QList<int> &rows);
     void setQueryWord(const QString &word);
     void checkDuplicatesByContent();
+    void checkForUpdates(bool userAsked);
+    void onUpdateChecked(bool ok, bool available, const us::ReleaseInfo &info, const QString &message);
+    void showUpdateDialog(const us::ReleaseInfo &info);
+    void downloadAndInstallNow(const us::ReleaseInfo &info);
+    bool installAndQuit(bool relaunch);
     void onFinished(quint64 id, us::SearchResultPtr result, const QString &error);
     void contextMenu(const QPoint &pos);
     void openSettings();
@@ -67,6 +75,11 @@ private:
     QAction *m_regex;
     QAction *m_lockAction = nullptr;
     QStringList m_pins;
+    us::Updater *m_updater = nullptr;
+    QToolButton *m_updateButton = nullptr;
+    us::ReleaseInfo m_available;
+    bool m_userCheck = false;
+    bool m_installOnClose = false; // automatic mode: a checked update installs when USearch closes
     bool m_contentView = false; // showing a content check: live updates must not replace it
     quint64 m_lastSubmitted = 0;
     quint64 m_lastFinished = 0;

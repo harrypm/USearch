@@ -14,6 +14,7 @@ usearch_test(tst_manager)
 usearch_test(tst_ntfs)
 usearch_test(tst_crypto)
 usearch_test(tst_dupes)
+usearch_test(tst_update)
 target_include_directories(tst_crypto PRIVATE ${PROJECT_SOURCE_DIR}/third_party/monocypher)
 usearch_test(tst_gui
   ${PROJECT_SOURCE_DIR}/src/gui/mainwindow.cpp

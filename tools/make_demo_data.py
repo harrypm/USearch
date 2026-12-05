@@ -81,6 +81,11 @@ def main():
         os.utime(path, (t, t))
     for rel in FOLDERS:
         os.makedirs(os.path.join(root, *rel.split("/")), exist_ok=True)
+    # Folders get the newest date of what they hold (deepest first), like a real disk.
+    for dirpath, dirnames, filenames in sorted(os.walk(root), key=lambda w: -w[0].count(os.sep)):
+        times = [os.path.getmtime(os.path.join(dirpath, n)) for n in dirnames + filenames]
+        t = max(times) if times else start + rnd.random() * span
+        os.utime(dirpath, (t, t))
     total = sum(s for _, s, _ in FILES)
     print(f"{len(FILES)} files, {total / 1e6:.0f} MB in {root}")
 

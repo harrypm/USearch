@@ -23,9 +23,10 @@ ctest --test-dir build --output-on-failure
 | `tst_ntfs` | master file table read = folder walk (runs only in an elevated shell) |
 | `tst_crypto` | Argon2id test vector (RFC 9106), encryption, tampering, key strength presets, privacy modes |
 | `tst_dupes` | `dupe:` grouping, content check, pins |
+| `tst_update` | versions, release picking, SHA256 refusal, the install helper end to end (portable zip / AppImage / .app) |
 | `tst_gui` | the window: typing, sorting, live updates, pins, duplicates, settings, themes |
 
-CI (`.github/workflows/ci.yml`) runs them on Linux x86_64 and arm64, macOS and Windows on the local Forgejo runners.
+CI (`.github/workflows/ci.yml`) runs them on Linux x86_64 and arm64, macOS and Windows (GitHub-hosted runners, and the local Forgejo runners with the same labels).
 
 ## Releases
 `.github/workflows/release.yml` builds every download:
@@ -36,18 +37,18 @@ CI (`.github/workflows/ci.yml`) runs them on Linux x86_64 and arm64, macOS and W
 | Windows x86_64 | `_setup.exe`, `_portable.zip` | `windeployqt6`, `packaging/windows/usearch.iss` (Inno Setup 6, per-user) |
 | macOS | `_x86_64`, `_arm64`, `_universal` `.app.zip` | `packaging/macos/build-app.sh` (universal Qt, `lipo -thin`, ad-hoc signed) |
 
-Each package is started in the job before it is uploaded. To release:
+Each package is started in the job before it is uploaded. Release packages are built with `-DUSEARCH_RELEASE_PACKAGE=ON`, which lets them install updates; `-DUSEARCH_UPDATE_URL=<releases API>` changes where they look (default: this GitHub repository). To release:
 1. Set `project(USearch VERSION X.Y.Z)` in `CMakeLists.txt`.
 2. Write `docs/release-notes/vX.Y.Z.md`.
 3. Push the tag `vX.Y.Z`.
 
-The tag must match the version. The workflow publishes the release with `SHA256SUMS.txt` and a downloads table. Running the workflow by hand only builds the packages, as artifacts.
+The tag must match the version. The workflow publishes the release with `SHA256SUMS.txt` and a downloads table (`gh release create` on GitHub, the API on Forgejo). Running the workflow by hand only builds the packages, as artifacts.
 
 ## README screenshots
 ```
 python tools/make_demo_data.py <folder>          # made-up files, some duplicated
 subst U: <folder>                                # Windows: short, neutral paths
-usearch --no-elevate --profile demo --root U:\ --screenshot docs/images/usearch-main.png
+usearch --no-elevate --fresh --profile demo --root U:\ --screenshot docs/images/usearch-main.png
 usearch --no-elevate --profile demo --root U:\ --search "dupe:" --screenshot-content-check --screenshot docs/images/usearch-duplicates.png
 ```
 `--screenshot` waits for the scan, saves the window's own pixels and quits. `--profile demo` keeps the demo settings and pins (`HKCU\Software\USearch\USearch-demo`) apart from your own.
@@ -64,3 +65,4 @@ usearch --no-elevate --profile demo --root U:\ --search "dupe:" --screenshot-con
 | Query parser and matcher, parallel search and sort, pins, `dupe:` grouping | `src/core/query.*`, `src/core/search.*` |
 | Duplicate content check | `src/core/duplicates.*` |
 | Encrypted index | `src/core/crypto.*`, `src/core/database.*` |
+| Update checks, checked downloads, install helper | `src/core/updater.*` |

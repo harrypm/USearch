@@ -16,6 +16,7 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QDesktopServices>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFileInfo>
 #include <QHeaderView>
@@ -28,12 +29,14 @@
 #include <QMessageBox>
 #include <QEventLoop>
 #include <QProcess>
+#include <QPushButton>
 #include <QProgressDialog>
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTableView>
+#include <QTextBrowser>
 #include <QTimer>
 #include <QToolButton>
 #include <QUrl>
@@ -98,6 +101,18 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
         statusBar()->addPermanentWidget(fast);
     }
 #endif
+    m_updater = new Updater(this);
+    m_updateButton = new QToolButton(this);
+    m_updateButton->setAutoRaise(true);
+    m_updateButton->setVisible(false);
+    statusBar()->addPermanentWidget(m_updateButton);
+    connect(m_updateButton, &QToolButton::clicked, this, [this] {
+        if (m_updater->isReady())
+            installAndQuit(true);
+        else
+            showUpdateDialog(m_available);
+    });
+    connect(m_updater, &Updater::checkFinished, this, &MainWindow::onUpdateChecked);
     statusBar()->addPermanentWidget(m_indexLabel);
 
     // Menus
@@ -185,6 +200,7 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
 
     QMenu *help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("Search &syntax"), this, &MainWindow::showSyntax)->setShortcut(QKeySequence::HelpContents);
+    help->addAction(tr("Check for &updates…"), this, [this] { checkForUpdates(true); });
     help->addAction(tr("&About USearch"), this, &MainWindow::showAbout);
 
     connect(m_edit, &QLineEdit::textChanged, this, &MainWindow::search);
@@ -205,6 +221,11 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
 
     m_pins = loadPins();
     m_search->setPins(m_pins);
+    // Daily update check, a little after start so it never slows the first search.
+    QTimer::singleShot(5000, this, [this] {
+        if (UpdateSettings::load().checkDaily && m_updater->checkDue())
+            checkForUpdates(false);
+    });
     m_indexLabel->setText(m_manager->statusText());
     search();
 }
@@ -227,8 +248,153 @@ void MainWindow::restartAsAdmin()
     QCoreApplication::quit();
 }
 
+void MainWindow::checkForUpdates(bool userAsked)
+{
+    if (m_updater->isBusy())
+        return;
+    m_userCheck = userAsked;
+    if (userAsked)
+        statusBar()->showMessage(tr("Checking for updates…"), 5000);
+    m_updater->check(userAsked);
+}
+
+void MainWindow::onUpdateChecked(bool ok, bool available, const ReleaseInfo &info, const QString &message)
+{
+    const bool userAsked = m_userCheck;
+    m_userCheck = false;
+    if (!available) {
+        if (userAsked) {
+            if (ok)
+                QMessageBox::information(this, tr("Check for updates"), message);
+            else
+                QMessageBox::warning(this, tr("Check for updates"), message);
+        }
+        return;
+    }
+    m_available = info;
+    m_updateButton->setText(tr("⬆ USearch %1 is available").arg(info.version));
+    m_updateButton->setToolTip(tr("Click to see what is new and install it"));
+    m_updateButton->setVisible(true);
+    if (UpdateSettings::load().autoInstall && m_updater->package().canInstall() && !userAsked) {
+        // Always install automatically: download in the background, install when USearch closes.
+        connect(m_updater, &Updater::downloadFinished, this, [this](bool done, const QString &msg) {
+            disconnect(m_updater, &Updater::downloadFinished, this, nullptr);
+            if (!done) {
+                statusBar()->showMessage(msg, 15000);
+                return;
+            }
+            m_installOnClose = true;
+            m_updateButton->setText(tr("⬆ USearch %1 is ready: restart to update").arg(m_available.version));
+            m_updateButton->setToolTip(tr("It installs when USearch closes; click to restart now"));
+        });
+        m_updater->download(info);
+        return;
+    }
+    if (userAsked)
+        showUpdateDialog(info);
+}
+
+void MainWindow::showUpdateDialog(const ReleaseInfo &info)
+{
+    QDialog d(this);
+    d.setWindowTitle(tr("USearch %1").arg(info.version));
+    auto *v = new QVBoxLayout(&d);
+    auto *head = new QLabel(tr("<b>USearch %1 is available.</b> This copy is %2 (%3).")
+                                .arg(info.version.toHtmlEscaped(), currentVersion(),
+                                     m_updater->package().describe().toHtmlEscaped()),
+                            &d);
+    head->setWordWrap(true);
+    v->addWidget(head);
+    auto *notes = new QTextBrowser(&d);
+    notes->setOpenExternalLinks(true);
+    notes->setMarkdown(info.notes.isEmpty() ? tr("No release notes.") : info.notes);
+    v->addWidget(notes, 1);
+    auto *bb = new QDialogButtonBox(&d);
+    QPushButton *install = nullptr;
+    if (m_updater->package().canInstall())
+        install = bb->addButton(tr("Install now"), QDialogButtonBox::AcceptRole);
+    QPushButton *page = bb->addButton(tr("Open release page"), QDialogButtonBox::ActionRole);
+    QPushButton *skip = bb->addButton(tr("Skip this version"), QDialogButtonBox::DestructiveRole);
+    bb->addButton(tr("Later"), QDialogButtonBox::RejectRole);
+    v->addWidget(bb);
+    QAbstractButton *clicked = nullptr;
+    connect(bb, &QDialogButtonBox::clicked, &d, [&](QAbstractButton *b) {
+        clicked = b;
+        d.accept();
+    });
+    d.resize(620, 460);
+    d.exec();
+    if (clicked && clicked == install) {
+        downloadAndInstallNow(info);
+    } else if (clicked == page) {
+        QDesktopServices::openUrl(info.page);
+    } else if (clicked == skip) {
+        m_updater->setSkippedVersion(info.version);
+        m_updateButton->setVisible(false);
+    }
+}
+
+void MainWindow::downloadAndInstallNow(const ReleaseInfo &info)
+{
+    QProgressDialog dlg(tr("Downloading USearch %1…").arg(info.version), tr("Cancel"), 0, 1000, this);
+    dlg.setWindowTitle(tr("Update"));
+    dlg.setWindowModality(Qt::WindowModal);
+    dlg.setMinimumDuration(0);
+    dlg.setAutoClose(false);
+    dlg.setAutoReset(false);
+    QEventLoop loop;
+    bool ok = false;
+    QString message;
+    auto c1 = connect(m_updater, &Updater::downloadProgress, &dlg, [&](qint64 got, qint64 total) {
+        if (total <= 0)
+            total = info.assetSize;
+        dlg.setValue(total > 0 ? int(std::min<qint64>(999, got * 1000 / total)) : 0);
+        dlg.setLabelText(tr("Downloading USearch %1…\n%2 of %3")
+                             .arg(info.version, formatSize(got), formatSize(total > 0 ? total : got)));
+    });
+    auto c2 = connect(m_updater, &Updater::downloadFinished, &loop, [&](bool done, const QString &msg) {
+        ok = done;
+        message = msg;
+        loop.quit();
+    });
+    connect(&dlg, &QProgressDialog::canceled, &loop, [&] {
+        m_updater->cancel();
+        message = tr("Cancelled.");
+        loop.quit();
+    });
+    m_updater->download(info);
+    if (m_updater->isBusy())
+        loop.exec();
+    disconnect(c1);
+    disconnect(c2);
+    dlg.close();
+    if (!ok) {
+        QMessageBox::warning(this, tr("Update"), message);
+        return;
+    }
+    installAndQuit(true);
+}
+
+bool MainWindow::installAndQuit(bool relaunch)
+{
+    QString err;
+    if (!m_updater->launchInstall(QCoreApplication::applicationPid(), relaunch, &err)) {
+        QMessageBox::warning(this, tr("Update"), err);
+        return false;
+    }
+    m_installOnClose = false; // the helper is already waiting
+    close();
+    return true;
+}
+
 void MainWindow::closeEvent(QCloseEvent *e)
 {
+    if (m_installOnClose && m_updater->isReady()) {
+        QString err;
+        m_installOnClose = false;
+        if (!m_updater->launchInstall(QCoreApplication::applicationPid(), false, &err))
+            qWarning("update not installed: %s", qPrintable(err));
+    }
     QSettings s;
     s.setValue(QStringLiteral("window/geometry"), saveGeometry());
     s.setValue(QStringLiteral("window/header"), m_view->horizontalHeader()->saveState());
@@ -603,6 +769,7 @@ void MainWindow::openSettings()
     const IndexConfig old = m_manager->config();
     const IndexConfig c = d.config();
     c.save();
+    d.updates().save();
     if (c.fingerprint() != old.fingerprint() || c.watch != old.watch || c.useNtfsMft != old.useNtfsMft
         || c.rescanMinutes != old.rescanMinutes)
         m_manager->setConfig(c);

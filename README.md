@@ -9,17 +9,19 @@
 </p>
 
 <p align="center">
-  <a href="http://192.168.8.160:3030/harrypm/USearch/releases"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.0-blue"></a>
+  <a href="https://github.com/harrypm/USearch/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/harrypm/USearch?label=release"></a>
+  <a href="https://github.com/harrypm/USearch/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/harrypm/USearch/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-blue">
   <a href="#license"><img alt="License: GPL-2.0-or-later" src="https://img.shields.io/badge/license-GPL--2.0--or--later-lightgrey"></a>
 </p>
 
 <p align="center">
-  <a href="http://192.168.8.160:3030/harrypm/USearch/releases"><b>Download</b></a> ·
+  <a href="https://github.com/harrypm/USearch/releases/latest"><b>Download</b></a> ·
   <a href="#install">Install</a> ·
   <a href="#search-syntax">Search syntax</a> ·
   <a href="#pins-and-duplicates">Pins and duplicates</a> ·
   <a href="#privacy">Privacy</a> ·
+  <a href="#updates">Updates</a> ·
   <a href="docs/building.md">Building</a>
 </p>
 
@@ -40,11 +42,12 @@ USearch is in the spirit of Everything and built on the design of [FSearch](http
 - Pinned favourites at the top of the results
 - Duplicate finder (`dupe:`) with a content check
 - Optional privacy modes: forget the index on every restart, or a KeePass-style encrypted index
+- Updates itself: a daily check, checked downloads (SHA256), optional automatic install
 - Dark theme by default (Light and System in View → Theme)
 - `usearch-cli`: the same engine in a terminal
 
 ## Install
-Download for your platform from the [latest release](http://192.168.8.160:3030/harrypm/USearch/releases). Every release lists `SHA256SUMS.txt` for checking the files.
+Download for your platform from the [latest release](https://github.com/harrypm/USearch/releases/latest). Every release lists `SHA256SUMS.txt` for checking the files.
 
 | Platform | Download | How |
 |---|---|---|
@@ -113,6 +116,26 @@ An index maps everything on your drives. **Settings → Privacy & security**:
 Encryption: composite key BLAKE2b(BLAKE2b(password) ‖ BLAKE2b(key file)), Argon2id with a random salt, XChaCha20-Poly1305 in 1 MiB chunks, using [Monocypher](https://monocypher.org) 4.0.2 (in `third_party/`). A wrong key, tampering or a cut-off file is detected, not read.
 
 Overwriting a file before deleting it is best effort: SSDs and file system snapshots can keep old blocks, so turn encryption or forgetting on *before* the first scan you care about.
+
+## Updates
+USearch checks for a new release once a day and shows **⬆ USearch X.Y.Z is available** in the status bar; Help → Check for updates checks at once. The update window shows what is new and offers **Install now**, **Skip this version** or **Later**.
+
+**Settings → Updates:**
+- **Check for updates once a day and tell me** (on by default)
+- **Always install updates automatically**: download in the background and install when USearch closes
+- **Source**: the releases API to use (empty = this GitHub repository)
+
+Every download is checked against the release's `SHA256SUMS.txt` and refused if the sum is missing or differs. Only published releases are offered (no drafts or pre-releases). The install starts after USearch has closed, so the index is saved first:
+
+| Copy | Update |
+|---|---|
+| Windows installer | runs the new setup silently into the same folder |
+| Windows portable | unzips over its folder (your own files there stay) |
+| AppImage | replaces the AppImage file |
+| `.deb` | `pkexec apt-get install` of the new package |
+| macOS | replaces USearch.app |
+
+`usearch-cli --check-update` and `usearch-cli --update` do the same from a terminal (close the window first). Builds from source check but never install.
 
 ## Command line
 ```
