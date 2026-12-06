@@ -310,16 +310,26 @@ private Q_SLOTS:
             QCOMPARE(count(m, QStringLiteral("added")), size_t(1));
         }
         {
-            // Next start: loaded straight from the file, nothing copied.
+            // Next start: loaded straight from the file, nothing copied. The start-up
+            // rescan follows at once and is briefly in memory until it is saved, so the
+            // loaded index is caught when it is published, not polled for.
             IndexManager m;
             m.setDatabasePath(db);
             m.setMemoryLimitMiB(1);
             c.watch = false;
+            IndexPtr loaded;
+            connect(&m, &IndexManager::indexChanged, &m, [&m, &loaded] {
+                if (!loaded)
+                    loaded = m.snapshot();
+            }, Qt::DirectConnection);
             m.start(c, true);
-            QTRY_VERIFY_WITH_TIMEOUT(m.snapshot() != nullptr, 10000);
-            QVERIFY(m.snapshot()->isMapped());
-            QCOMPARE(count(m, QStringLiteral("file_")), size_t(49)); // one was deleted above
             QVERIFY(m.waitIdle(30000));
+            QVERIFY(loaded);
+            QVERIFY(loaded->isMapped());
+            QCOMPARE(find(loaded, QStringLiteral("file_")).ids.size(), size_t(49)); // one was deleted above
+            // After the rescan has been saved, it is read from the file again.
+            QVERIFY(m.snapshot()->isMapped());
+            QCOMPARE(count(m, QStringLiteral("file_")), size_t(49));
 
             // Forget-on-restart: the index moves into memory and the file is shredded.
             m.setPersistence(IndexManager::Persistence::None);
