@@ -120,7 +120,7 @@ Live updates change only what changed: a removed file is marked deleted, a new o
 
 Measured on a 4.3 million entry index (402 MB of index data, Windows, files changing every 10 to 60 seconds):
 
-| | 1.0.0 | Now |
+| | 1.0.0 | 1.0.1 |
 |---|---|---|
 | USearch window, with live updates | ~890 MB (peak working set 1.3 GB) | 105–165 MB after the start-up scan |
 | `usearch-cli` loading the index | 341 ms, 932 MB peak | 52 ms, 57 MB peak |
