@@ -39,9 +39,11 @@ USearch is in the spirit of Everything and built on the design of [FSearch](http
 - Live updates without a rescan: NTFS change journal or folder notifications (Windows), inotify (Linux), FSEvents (macOS)
 - Each drive becomes searchable as soon as it is scanned; the index is saved and loads at the next start in a fraction of a second
 - Everything/FSearch-style query language: `ext:`, `size:`, `dm:`, `file:`, `folder:`, `parent:`, wildcards, regex, AND / OR / NOT
+- Search all drives, or only the ones you tick (the index keeps them all)
 - Pinned favourites at the top of the results
 - Duplicate finder (`dupe:`) with a content check
-- Optional privacy modes: forget the index on every restart, or a KeePass-style encrypted index
+- Memory limit (256 MB by default, up to 16 GB): a large index is read straight from its file instead of being held in memory
+- Optional privacy modes: forget the index on every restart, or an encrypted index (XChaCha20-Poly1305 or AES-256)
 - Updates itself: a daily check, checked downloads (SHA256), optional automatic install
 - Dark theme by default (Light and System in View → Theme)
 - `usearch-cli`: the same engine in a terminal
@@ -65,6 +67,8 @@ On Windows, **File → Always run as administrator** (or the ⚡ button in the s
 
 ## Searching
 Type in the box: results update with every key. Enter opens the selected file, Ctrl+Enter shows it in its folder, Ctrl+C copies paths, and you can drag results into other apps. Click a column header to sort by name, path, size or date.
+
+**Search in.** The button next to the search box (also Search → Search in) limits results to the drives or indexed folders you tick: one, or several together. **All locations** searches everything again. Only the results change; every location stays indexed and up to date. The status bar says where you are searching, and the choice is remembered.
 
 <p align="center">
   <img src="docs/images/usearch-search.png" alt="Searching ext:tbc;flac size:>5mb: eight capture and music files" width="900">
@@ -107,13 +111,36 @@ Combine it with anything else, e.g. `dupe:size size:>100mb` or `dupe: ext:jpg`. 
 
 The screenshots use made-up files from `tools/make_demo_data.py`.
 
-## Privacy
-An index maps everything on your drives. **Settings → Privacy & security**:
-- **Default:** the index is saved on exit and loaded at the next start.
-- **Forget the index on every restart:** the index lives in memory only. Any saved copy is overwritten and deleted at start and exit, and every start scans from scratch.
-- **Encrypt the saved index (KeePass-style):** a master password and/or a key file (Create… makes one). USearch asks to unlock it at startup; File → Lock index (Ctrl+Shift+L) clears it from memory. **Strength** sets how hard the password is to guess: Fast (Argon2id 32 MiB × 3), Standard (128 MiB × 4) or Strong (512 MiB × 6). Changing it asks for the password again.
+## Memory
+**Settings → Indexing & memory → Memory limit:** 256 MB (default), 1, 2, 4, 8 or 16 GB.
 
-Encryption: composite key BLAKE2b(BLAKE2b(password) ‖ BLAKE2b(key file)), Argon2id with a random salt, XChaCha20-Poly1305 in 1 MiB chunks, using [Monocypher](https://monocypher.org) 4.0.2 (in `third_party/`). A wrong key, tampering or a cut-off file is detected, not read.
+When the index needs more memory than the limit, USearch reads it straight from its index file instead of keeping a copy in memory. The system keeps the parts in use cached and can drop them when other programs need the memory. With a higher limit, a large index is held in memory as before.
+
+Live updates change only what changed: a removed file is marked deleted, a new one is added at the end, and only the small blocks of entries that change are copied into memory. The rest stays shared with the index file. The regular save (every 5 minutes when something changed) writes the changes into the file and reads it from there again, so nothing extra is written.
+
+Measured on a 4.3 million entry index (402 MB of index data, Windows, files changing every 10 to 60 seconds):
+
+| | 1.0.0 | Now |
+|---|---|---|
+| USearch window, with live updates | ~890 MB (peak working set 1.3 GB) | 105–165 MB after the start-up scan |
+| `usearch-cli` loading the index | 341 ms, 932 MB peak | 52 ms, 57 MB peak |
+| Search matching everything | 72 ms | 65–79 ms |
+
+A full scan (at start and on F5) builds the new index in memory, so memory goes over the limit until that scan is saved. An encrypted or forgotten index is never written to disk unencrypted, so it always stays in memory; live updates still copy only what they change. The settings show where the index is right now.
+
+## Privacy
+An index maps everything on your drives. **Settings → Privacy**:
+- **Default:** the index is saved and loaded at the next start.
+- **Don't save the index:** it lives in memory only. Any saved copy is overwritten with zeros and deleted, and every start scans from scratch.
+- **Encrypt the saved index with a master password:** a password and/or a key file (Create… makes one). USearch asks for it at startup; File → Lock index (Ctrl+Shift+L) clears the index from memory.
+  - **Cipher:** XChaCha20-Poly1305 (default) or AES-256. Both use a 256-bit key. Changing the cipher re-encrypts the file without asking for the password.
+  - **Password strength:** how hard the password is to guess: Fast (Argon2id 32 MiB × 3), Standard (128 MiB × 4) or Strong (512 MiB × 6). Changing it asks for the password again.
+
+Encryption: composite key BLAKE2b(BLAKE2b(password) ‖ BLAKE2b(key file)), Argon2id with a random salt, then 1 MiB chunks with a 16-byte tag each:
+- **XChaCha20-Poly1305**, using [Monocypher](https://monocypher.org) 4.0.2 (in `third_party/`).
+- **AES-256** in counter mode with a keyed BLAKE2b tag per chunk (encrypt-then-MAC, every tag checked before anything is decrypted). AES comes from the system: Windows CNG, macOS CommonCrypto, OpenSSL on Linux. It is checked against the NIST SP 800-38A test vectors.
+
+Either way, a wrong key, tampering or a cut-off file is detected, not read.
 
 Overwriting a file before deleting it is best effort: SSDs and file system snapshots can keep old blocks, so turn encryption or forgetting on *before* the first scan you care about.
 
@@ -145,6 +172,7 @@ usearch-cli "report ext:pdf"                     # uses the GUI's settings and s
 usearch-cli --root ~/Music "*.flac size:>50mb"
 usearch-cli --sort size --desc --limit 20 "file: dm:thisyear"
 usearch-cli --stats "dupe:size size:>100mb"      # duplicate sets, blank line between sets
+usearch-cli --in D:\ --in K:\ "report"           # only on these drives (repeatable)
 ```
 
 ## Building

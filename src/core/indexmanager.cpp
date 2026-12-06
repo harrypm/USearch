@@ -143,7 +143,7 @@ bool IndexManager::waitIdle(int timeoutMs)
 {
     std::unique_lock<std::mutex> l(m_mutex);
     return m_cv.wait_for(l, std::chrono::milliseconds(timeoutMs), [this] {
-        return !m_busy && !m_fullPending && !m_loadPending && m_pendingRefresh.empty();
+        return !m_busy && !m_fullPending && !m_loadPending && !m_memoryCheck && m_pendingRefresh.empty();
     });
 }
 
@@ -190,6 +190,7 @@ void IndexManager::restartWatcher(const std::vector<std::string> &journalRoots)
 
 void IndexManager::saveIfDirty()
 {
+    std::lock_guard<std::recursive_mutex> g(m_saveMutex);
     const Persistence mode = m_persistence.load();
     if (m_dbPath.isEmpty() || mode == Persistence::None || !m_dirty.exchange(false))
         return;
@@ -198,15 +199,118 @@ void IndexManager::saveIfDirty()
     MasterKeyPtr key = masterKey();
     if (mode == Persistence::Encrypted && !key)
         return; // locked: keep the existing encrypted file as it is
-    if (ix)
-        saveIndex(*ix, m_dbPath, cfg.fingerprint(), nullptr,
-                  mode == Persistence::Encrypted ? key.get() : nullptr);
+    bool saved = false;
+    if (ix) {
+        QString err;
+        saved = saveIndex(*ix, m_dbPath, cfg.fingerprint(), &err,
+                          mode == Persistence::Encrypted ? key.get() : nullptr, m_cipher.load());
+        if (!saved)
+            m_dirty = true; // try again at the next save
+    }
     m_lastSave = Clock::now();
+    if (saved && mode == Persistence::Plain)
+        applyMemoryLimit(); // the file now holds this index: read it from there if needed
+}
+
+bool IndexManager::overLimit(uint64_t bytes) const
+{
+    const int mib = m_limitMiB.load();
+    return mib > 0 && bytes + kOverheadBytes > uint64_t(mib) << 20;
+}
+
+bool IndexManager::canUseDisk() const
+{
+    return !m_dbPath.isEmpty() && m_persistence.load() == Persistence::Plain;
+}
+
+void IndexManager::applyMemoryLimit()
+{
+    std::lock_guard<std::recursive_mutex> g(m_saveMutex);
+    IndexPtr ix = snapshot();
+    if (!ix || ix->partial)
+        return; // a first scan still running: its partial indexes are small steps in memory
+    const bool wantDisk = canUseDisk() && overLimit(ix->dataBytes());
+    std::shared_ptr<Index> next;
+    if (wantDisk) {
+        if (ix->isMapped() && !ix->layered())
+            return; // read from the file, nothing on top
+        if (m_dirty) {
+            saveIfDirty(); // writes the file (compacted), then comes back here
+            return;
+        }
+        QString err;
+        next = loadIndex(m_dbPath, config().fingerprint(), &err, nullptr, LoadMode::Mapped);
+        // Only if the file holds exactly this index.
+        if (!next || !next->isMapped() || next->size() != ix->liveCount() || next->builtAtMs != ix->builtAtMs)
+            return;
+    } else {
+        // In memory: leave the file, or compact live-update changes that have piled up.
+        const bool compact = ix->layered()
+            && (ix->changeBytes() > std::max<size_t>(size_t(64) << 20, ix->dataBytes() / 8)
+                || ix->deleted > ix->size() / 8);
+        if (!ix->isMapped() && !compact)
+            return;
+        next = copyToMemory(*ix);
+    }
+    {
+        std::lock_guard<std::mutex> l(m_mutex);
+        if (m_index != ix)
+            return; // replaced meanwhile
+        m_index = std::move(next); // same contents, so nothing new to save
+    }
+    emit indexChanged(); // searches move to the new copy, the old one is freed
+}
+
+void IndexManager::compactIfNeeded()
+{
+    IndexPtr ix = snapshot();
+    if (!ix || ix->partial || !ix->layered())
+        return;
+    const uint64_t limit = uint64_t(std::max(0, m_limitMiB.load())) << 20;
+    const bool big = limit > 0 && ix->changeBytes() > std::max<uint64_t>(uint64_t(16) << 20, limit / 4);
+    const bool wasteful = ix->deleted > ix->size() / 8;
+    if (canUseDisk() && ix->isMapped()) {
+        if (big || wasteful)
+            saveIfDirty(); // early save: compacts into the file and reads it from there
+    } else {
+        applyMemoryLimit(); // compacts in memory when the changes have piled up
+    }
+}
+
+void IndexManager::setMemoryLimitMiB(int mib)
+{
+    m_limitMiB = std::max(0, mib);
+    {
+        std::lock_guard<std::mutex> l(m_mutex);
+        m_memoryCheck = true;
+    }
+    m_cv.notify_all();
+}
+
+IndexManager::MemoryInfo IndexManager::memoryInfo() const
+{
+    MemoryInfo m;
+    IndexPtr ix = snapshot();
+    if (ix) {
+        m.indexBytes = ix->dataBytes();
+        m.onDisk = ix->isMapped();
+        m.changeBytes = ix->changeBytes();
+    }
+    m.canUseDisk = canUseDisk();
+    return m;
+}
+
+void IndexManager::setCipher(Cipher c)
+{
+    if (m_cipher.exchange(c) != c && m_persistence.load() == Persistence::Encrypted)
+        m_dirty = true; // rewrite with the new cipher at the next save
 }
 
 void IndexManager::setPersistence(Persistence p)
 {
     m_persistence = p;
+    // Encrypted or forgotten: the index must not be read from the plain file any more.
+    applyMemoryLimit();
     if (p == Persistence::None)
         forgetSaved();
     else
@@ -227,8 +331,10 @@ MasterKeyPtr IndexManager::masterKey() const
 
 void IndexManager::forgetSaved()
 {
-    if (!m_dbPath.isEmpty())
-        shredFile(m_dbPath);
+    if (m_dbPath.isEmpty())
+        return;
+    MappedFile::releasePath(m_dbPath, true); // still read in place: overwritten once released
+    shredFile(m_dbPath);
 }
 
 void IndexManager::lock()
@@ -278,11 +384,22 @@ void IndexManager::run()
             QString err;
             const MasterKeyPtr &key = keyCopy;
             std::shared_ptr<Index> ix;
-            if (m_persistence.load() != Persistence::None)
-                ix = loadIndex(m_dbPath, cfg.fingerprint(), &err, key.get());
+            if (m_persistence.load() != Persistence::None) {
+                MappedFile::removeLeftovers(m_dbPath);
+                const bool disk = canUseDisk() && overLimit(uint64_t(QFileInfo(m_dbPath).size()));
+                ix = loadIndex(m_dbPath, cfg.fingerprint(), &err, key.get(),
+                               disk ? LoadMode::Mapped : LoadMode::Memory);
+            }
             if (ix) {
+                const bool convert = canUseDisk() && !ix->isMapped() && !ix->partial && overLimit(ix->dataBytes());
                 publish(std::move(ix));
                 m_dirty = false;
+                if (convert) {
+                    // An older file (not aligned) over the limit: rewrite it once in the
+                    // current format and read it from there, before the rescan starts.
+                    m_dirty = true;
+                    applyMemoryLimit();
+                }
             }
             lk.lock();
             continue;
@@ -390,8 +507,10 @@ void IndexManager::run()
                 std::lock_guard<std::mutex> l(m_mutex);
                 current = gen == m_configGen && !m_fullPending;
             }
-            if (ix && current)
+            if (ix && current) {
                 publish(std::move(ix));
+                compactIfNeeded();
+            }
             setState(State::Idle, QString());
             lk.lock();
             // Leave a gap so a busy disk cannot keep the worker rebuilding non-stop.
@@ -401,6 +520,14 @@ void IndexManager::run()
         }
         if (refreshReady && !m_index)
             m_pendingRefresh.clear();
+
+        if (m_memoryCheck) {
+            m_memoryCheck = false;
+            lk.unlock();
+            applyMemoryLimit();
+            lk.lock();
+            continue;
+        }
 
         // Nothing to do right now.
         m_busy = false;
@@ -415,7 +542,8 @@ void IndexManager::run()
         if (!m_pendingRefresh.empty())
             until = std::min(until, m_refreshDue);
         m_cv.wait_until(lk, until);
-        if (m_fullPending || m_loadPending || (!m_pendingRefresh.empty() && Clock::now() >= m_refreshDue))
+        if (m_fullPending || m_loadPending || m_memoryCheck
+            || (!m_pendingRefresh.empty() && Clock::now() >= m_refreshDue))
             m_busy = true;
     }
     m_busy = false;

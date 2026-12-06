@@ -31,9 +31,19 @@ struct SearchResult {
 // Searches one snapshot with all cores. Results come back sorted.
 // cancelled() is polled; when it returns true the result is marked cancelled.
 // pinned: ids of pinned entries, sorted ascending. Matching pinned entries go first.
+// within: when set, only entries with within[id] != 0 are found (see entriesUnder).
 SearchResult runSearch(const IndexPtr &index, const Query &query, SortKey key, bool descending,
                        const std::function<bool()> &cancelled = {}, int threads = 0,
-                       const std::vector<uint32_t> *pinned = nullptr);
+                       const std::vector<uint32_t> *pinned = nullptr,
+                       const std::vector<uint8_t> *within = nullptr);
+
+// Marks (1) every entry inside the index roots named by rootPaths (native paths as
+// the roots were indexed, e.g. "C:\" or "/home"); other entries are 0.
+std::vector<uint8_t> entriesUnder(const Index &ix, const std::vector<std::string> &rootPaths);
+
+// True if two root paths name the same location (case and trailing separators ignored
+// where the file system ignores them).
+bool sameRootPath(std::string_view a, std::string_view b);
 
 // Entry ids for full native paths (missing paths are skipped), sorted ascending.
 // Uses the name order, so it is fast on any index size.

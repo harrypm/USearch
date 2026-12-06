@@ -10,6 +10,7 @@
 
 class QAction;
 class QLabel;
+class QMenu;
 class QLineEdit;
 class QTableView;
 class QToolButton;
@@ -31,6 +32,10 @@ public:
     void setPinsForTest(const QStringList &p);
     bool runContentCheck(bool showDialogs);
     us::Updater *updater() const { return m_updater; }
+    // For tests: the locations searches are limited to (empty = all).
+    QStringList locations() const { return m_locations; }
+    void setLocations(const QStringList &roots);
+    QToolButton *locationButton() const { return m_locButton; }
 
     void openRow(int row);
     void showInFolder(int row);
@@ -60,6 +65,8 @@ private:
     void lockIndex();
     void showSyntax();
     void showAbout();
+    void rebuildLocationMenu();
+    QString memoryNowText() const;
     QList<int> selectedRows() const;
     void copyText(const QStringList &lines);
 
@@ -75,6 +82,9 @@ private:
     QAction *m_regex;
     QAction *m_lockAction = nullptr;
     QStringList m_pins;
+    QStringList m_locations;      // index roots searches are limited to (empty = all)
+    QToolButton *m_locButton = nullptr;
+    QMenu *m_locMenu = nullptr;
     us::Updater *m_updater = nullptr;
     QToolButton *m_updateButton = nullptr;
     us::ReleaseInfo m_available;

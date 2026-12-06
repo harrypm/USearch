@@ -49,6 +49,15 @@ void SearchController::setPins(const QStringList &paths)
     ++m_pinsGen;
 }
 
+void SearchController::setLocations(const QStringList &roots)
+{
+    std::lock_guard<std::mutex> l(m_mutex);
+    m_locs.clear();
+    for (const QString &r : roots)
+        m_locs.push_back(r.toStdString());
+    ++m_locsGen;
+}
+
 void SearchController::run()
 {
     for (;;) {
@@ -59,6 +68,8 @@ void SearchController::run()
         quint64 id;
         std::vector<std::string> pins;
         uint64_t pinsGen;
+        std::vector<std::string> locs;
+        uint64_t locsGen;
         {
             std::unique_lock<std::mutex> l(m_mutex);
             m_cv.wait(l, [this] { return m_quit || m_pending; });
@@ -73,6 +84,9 @@ void SearchController::run()
             pinsGen = m_pinsGen;
             if (pinsGen != m_pinIdsGen)
                 pins = m_pins;
+            locsGen = m_locsGen;
+            if (locsGen != m_locBitsGen)
+                locs = m_locs;
         }
         QString error;
         QueryPtr q = Query::parse(text, opt, &error);
@@ -87,9 +101,19 @@ void SearchController::run()
             m_pinIndex = ix.get();
             m_pinIndexAlive = ix;
         }
+        // The location filter, built once per snapshot (and when the selection changes).
+        if (ix && (locsGen != m_locBitsGen || m_locIndex != ix.get() || m_locIndexAlive.expired())) {
+            if (locsGen != m_locBitsGen) {
+                m_locPaths = std::move(locs);
+                m_locBitsGen = locsGen;
+            }
+            m_locBits = m_locPaths.empty() ? std::vector<uint8_t>() : entriesUnder(*ix, m_locPaths);
+            m_locIndex = ix.get();
+            m_locIndexAlive = ix;
+        }
         auto res = std::make_shared<SearchResult>(
             runSearch(ix, *q, key, desc, [this, id] { return m_latest.load(std::memory_order_relaxed) != id; },
-                      0, &m_pinIds));
+                      0, &m_pinIds, m_locPaths.empty() ? nullptr : &m_locBits));
         if (res->cancelled)
             continue;
         emit finished(id, res, error);

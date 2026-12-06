@@ -44,7 +44,8 @@ public:
             setNote("inotify unavailable");
             return;
         }
-        m_thread = std::thread([this, index] { run(index); });
+        // Moved in: the thread must not keep an old index alive once its watches are set.
+        m_thread = std::thread([this, index]() mutable { run(std::move(index)); });
     }
 
     void stop() override
@@ -115,10 +116,11 @@ private:
     {
         if (index) {
             for (uint32_t i = 0; i < index->size(); ++i) {
-                if (index->isDir(i))
+                if (index->isDir(i) && !index->isDeleted(i))
                     addWatch(index->path(i));
             }
         }
+        index.reset(); // only the folder list was needed
         updateNote();
         alignas(struct inotify_event) char buf[64 * 1024];
         for (;;) {

@@ -60,12 +60,15 @@ int main(int argc, char **argv)
     QCommandLineOption stats(QStringLiteral("stats"), QStringLiteral("Print index and timing details to stderr."));
     QCommandLineOption pwStdin(QStringLiteral("password-stdin"), QStringLiteral("Read the master password for an encrypted index from the first line of stdin."));
     QCommandLineOption keyFile(QStringLiteral("key-file"), QStringLiteral("Key file for an encrypted index."), QStringLiteral("file"));
+    QCommandLineOption in(QStringLiteral("in"),
+                          QStringLiteral("Only find entries inside this indexed location, e.g. C:\\ or /home (repeatable). Indexing is not affected."),
+                          QStringLiteral("location"));
     QCommandLineOption benchUpdate(QStringLiteral("bench-update"), QStringLiteral("Time one live update (re-reading the first root folder) and exit."));
     QCommandLineOption checkUpdate(QStringLiteral("check-update"), QStringLiteral("Say whether a newer USearch is out, then exit."));
     QCommandLineOption doUpdate(QStringLiteral("update"),
                                 QStringLiteral("Download, check and install the newest USearch for this copy, then exit "
                                                "(close the USearch window first)."));
-    p.addOptions({root, exclude, excludeName, db, rescan, noMft, matchCase, matchPath, regex, sort, desc, limit, count, stats, benchUpdate, pwStdin, keyFile, checkUpdate, doUpdate});
+    p.addOptions({root, exclude, excludeName, db, rescan, noMft, matchCase, matchPath, regex, sort, desc, limit, count, stats, in, benchUpdate, pwStdin, keyFile, checkUpdate, doUpdate});
     p.addPositionalArgument(QStringLiteral("query"), QStringLiteral("Search text (all arguments are joined)."));
     p.process(app);
 
@@ -168,7 +171,8 @@ int main(int argc, char **argv)
     }
     if (!dbPath.isEmpty() && !p.isSet(rescan)) {
         QString err;
-        ix = loadIndex(dbPath, cfg.fingerprint(), &err, masterKey.get());
+        // A plain file is read in place: nothing is copied into memory.
+        ix = loadIndex(dbPath, cfg.fingerprint(), &err, masterKey.get(), LoadMode::Mapped);
         loadNote = ix ? QStringLiteral("loaded %1").arg(dbPath) : QStringLiteral("not loaded (%1)").arg(err);
         if (!ix && p.isSet(stats))
             std::fprintf(stderr, "saved index %s, scanning instead\n", loadNote.toUtf8().constData());
@@ -220,7 +224,26 @@ int main(int argc, char **argv)
     QueryPtr q = Query::parse(p.positionalArguments().join(QLatin1Char(' ')), opt, &err);
     if (!err.isEmpty())
         std::fprintf(stderr, "%s\n", err.toUtf8().constData());
-    const SearchResult r = runSearch(ix, *q, k, p.isSet(desc));
+    std::vector<uint8_t> within;
+    if (p.isSet(in)) {
+        std::vector<std::string> locs;
+        for (const QString &l : p.values(in)) {
+            const std::string want = normalizePath(l);
+            bool known = false;
+            for (uint32_t r : ix->roots)
+                known = known || sameRootPath(ix->name(r), want);
+            if (!known) {
+                std::fprintf(stderr, "not an indexed location: %s (indexed:", want.c_str());
+                for (uint32_t r : ix->roots)
+                    std::fprintf(stderr, " %s", std::string(ix->name(r)).c_str());
+                std::fprintf(stderr, ")\n");
+                return 2;
+            }
+            locs.push_back(want);
+        }
+        within = entriesUnder(*ix, locs);
+    }
+    const SearchResult r = runSearch(ix, *q, k, p.isSet(desc), {}, 0, nullptr, p.isSet(in) ? &within : nullptr);
 
     if (p.isSet(stats)) {
         std::fprintf(stderr, "index: %zu entries (%llu files, %llu folders) in %lld ms %s\n",
@@ -228,6 +251,8 @@ int main(int argc, char **argv)
                      (long long)indexMs, loadNote.toUtf8().constData());
         std::fprintf(stderr, "search: %zu results in %.2f ms, query %s\n", r.ids.size(), r.ms,
                      q->describe().c_str());
+        std::fprintf(stderr, "index data: %.1f MB, %s\n", double(ix->dataBytes()) / 1e6,
+                     ix->isMapped() ? "read in place from the file" : "in memory");
         if (q->dupeMode())
             std::fprintf(stderr, "duplicates: %zu sets, %s in extra copies\n", r.groups,
                          formatSize(r.extraCopyBytes).toUtf8().constData());

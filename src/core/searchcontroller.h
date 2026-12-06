@@ -34,6 +34,9 @@ public:
     quint64 submit(const QString &text, const SearchOptions &opt, SortKey key, bool descending);
     // Pinned paths: matching ones are listed first. Takes effect from the next submit().
     void setPins(const QStringList &paths);
+    // Only find entries inside these index roots (empty = everywhere). Takes effect
+    // from the next submit(); indexing is not affected.
+    void setLocations(const QStringList &roots);
 
 signals:
     void finished(quint64 id, us::SearchResultPtr result, const QString &error);
@@ -58,6 +61,14 @@ private:
     uint64_t m_pinIdsGen = ~0ull;
     std::vector<uint32_t> m_pinIds;
     std::vector<std::string> m_pinPaths;
+    std::vector<std::string> m_locs;
+    uint64_t m_locsGen = 0;
+    // Location filter built for one snapshot (search thread only).
+    const Index *m_locIndex = nullptr;
+    std::weak_ptr<const Index> m_locIndexAlive;
+    uint64_t m_locBitsGen = ~0ull;
+    std::vector<std::string> m_locPaths;
+    std::vector<uint8_t> m_locBits;
     std::atomic<quint64> m_latest{0};
     std::thread m_thread;
 };

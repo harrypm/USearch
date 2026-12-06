@@ -62,7 +62,22 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     m_edit->setPlaceholderText(tr("Search  (e.g.  *.mkv size:>1gb   or   report ext:pdf dm:thisyear)"));
     m_edit->setClearButtonEnabled(true);
     m_edit->installEventFilter(this);
-    v->addWidget(m_edit);
+    // Search in: all locations, or only some drives / indexed folders (results only).
+    m_locMenu = new QMenu(tr("Search &in"), this);
+    m_locButton = new QToolButton(central);
+    m_locButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    // No setMenu(): that draws a drop-down arrow in the corner. The menu opens
+    // under the button on click instead.
+    connect(m_locButton, &QToolButton::clicked, this, [this] {
+        m_locMenu->popup(m_locButton->mapToGlobal(QPoint(0, m_locButton->height())));
+    });
+    m_locButton->setToolTip(tr("Search all indexed locations, or only the drives and folders you tick. "
+                               "Indexing is not affected."));
+    auto *searchRow = new QHBoxLayout;
+    searchRow->setSpacing(4);
+    searchRow->addWidget(m_edit, 1);
+    searchRow->addWidget(m_locButton);
+    v->addLayout(searchRow);
 
     m_view = new QTableView(central);
     m_view->setModel(m_model);
@@ -139,6 +154,8 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     quit->setShortcut(QKeySequence::Quit);
 
     QMenu *sm = menuBar()->addMenu(tr("&Search"));
+    sm->addMenu(m_locMenu);
+    sm->addSeparator();
     m_case = sm->addAction(tr("Match &case"));
     m_case->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_I));
     m_path = sm->addAction(tr("Match &path"));
@@ -221,6 +238,9 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
 
     m_pins = loadPins();
     m_search->setPins(m_pins);
+    m_locations = loadSearchLocations();
+    rebuildLocationMenu(); // drops saved locations that are no longer indexed
+    m_search->setLocations(m_locations);
     // Daily update check, a little after start so it never slows the first search.
     QTimer::singleShot(5000, this, [this] {
         if (UpdateSettings::load().checkDaily && m_updater->checkDue())
@@ -595,6 +615,8 @@ void MainWindow::onFinished(quint64 id, SearchResultPtr result, const QString &e
         return;
     }
     QString text = tr("%1 objects").arg(loc.toString(qulonglong(result->ids.size())));
+    if (!m_locations.isEmpty())
+        text += tr(" in %1").arg(m_locations.join(QStringLiteral(", ")));
     if (result->pinned)
         text += tr("  ·  %1 pinned").arg(loc.toString(qulonglong(result->pinned)));
     if (!result->ids.empty())
@@ -763,7 +785,7 @@ void MainWindow::openSettings()
     if (!w.isEmpty())
         status += (status.isEmpty() ? QString() : QStringLiteral("\n")) + tr("Live updates: %1").arg(w);
     const PrivacyConfig oldPrivacy = PrivacyConfig::load();
-    SettingsDialog d(m_manager->config(), oldPrivacy, status, this);
+    SettingsDialog d(m_manager->config(), oldPrivacy, status, this, m_manager->memoryLimitMiB(), memoryNowText());
     if (d.exec() != QDialog::Accepted)
         return;
     const IndexConfig old = m_manager->config();
@@ -773,11 +795,18 @@ void MainWindow::openSettings()
     if (c.fingerprint() != old.fingerprint() || c.watch != old.watch || c.useNtfsMft != old.useNtfsMft
         || c.rescanMinutes != old.rescanMinutes)
         m_manager->setConfig(c);
+    rebuildLocationMenu(); // indexed locations may have changed
+    m_search->setLocations(m_locations);
+    if (d.memoryLimitMiB() != m_manager->memoryLimitMiB()) {
+        saveMemoryLimitMiB(d.memoryLimitMiB());
+        m_manager->setMemoryLimitMiB(d.memoryLimitMiB());
+    }
     applyPrivacy(oldPrivacy, d.privacy(), d.changePasswordRequested());
 }
 
 void MainWindow::applyPrivacy(const PrivacyConfig &oldP, PrivacyConfig p, bool changePassword)
 {
+    m_manager->setCipher(Cipher(p.cipher)); // used at the next save of an encrypted index
     if (p.forgetOnRestart) {
         m_manager->setPersistence(IndexManager::Persistence::None); // shreds the saved file
         m_manager->setMasterKey(nullptr);
@@ -869,9 +898,89 @@ void MainWindow::showAbout()
     QMessageBox::about(this, tr("About USearch"), tr(
         "<h3>USearch – Universal Search %1</h3>"
         "<p>Instant file name search for Windows, macOS and Linux.</p>"
+        "<p>Made by <a href=\"https://github.com/harrypm\">Harry Munday</a></p>"
         "<p>The index is rebuilt in the background and swapped in when ready, "
         "so searching never waits for an update.</p>"
         "<p>Design based on <a href=\"https://github.com/cboxdoerfer/fsearch\">FSearch</a> "
         "by Christian Boxdörfer. Licensed under the GNU GPL v2 or later.</p>")
         .arg(QApplication::applicationVersion()));
+}
+
+void MainWindow::setLocations(const QStringList &roots)
+{
+    m_locations = roots;
+    saveSearchLocations(m_locations);
+    rebuildLocationMenu();
+    m_search->setLocations(m_locations);
+    search();
+}
+
+void MainWindow::rebuildLocationMenu()
+{
+    // Only locations that are indexed now; a saved one that is gone is dropped.
+    QStringList indexed;
+    for (const std::string &r : m_manager->config().nativeRoots())
+        indexed << QString::fromStdString(r);
+    QStringList kept;
+    for (const QString &l : m_locations) {
+        for (const QString &r : indexed) {
+            if (sameRootPath(l.toStdString(), r.toStdString())) {
+                kept << r;
+                break;
+            }
+        }
+    }
+    if (kept != m_locations) {
+        m_locations = kept;
+        saveSearchLocations(m_locations);
+    }
+
+    m_locMenu->clear();
+    QAction *all = m_locMenu->addAction(tr("All locations"));
+    all->setCheckable(true);
+    all->setChecked(m_locations.isEmpty());
+    connect(all, &QAction::triggered, this, [this] { setLocations({}); });
+    m_locMenu->addSeparator();
+    for (const QString &r : indexed) {
+        QAction *a = m_locMenu->addAction(r);
+        a->setCheckable(true);
+        a->setChecked(m_locations.contains(r));
+        a->setToolTip(tr("Tick several to search them together"));
+        connect(a, &QAction::triggered, this, [this, r](bool on) {
+            QStringList next = m_locations;
+            if (on && !next.contains(r))
+                next << r;
+            if (!on)
+                next.removeAll(r);
+            if (next.size() == m_manager->config().nativeRoots().size())
+                next.clear(); // every location ticked = all
+            setLocations(next);
+        });
+    }
+    if (m_locations.isEmpty())
+        m_locButton->setText(tr("All locations"));
+    else if (m_locations.size() == 1)
+        m_locButton->setText(tr("In %1").arg(m_locations.first()));
+    else
+        m_locButton->setText(tr("In %1 locations").arg(m_locations.size()));
+    m_locButton->setToolTip(m_locations.isEmpty()
+                                ? tr("Searching all indexed locations. Click to search only some of them.")
+                                : tr("Searching only in: %1").arg(m_locations.join(QStringLiteral(", "))));
+}
+
+QString MainWindow::memoryNowText() const
+{
+    const IndexManager::MemoryInfo m = m_manager->memoryInfo();
+    if (m.indexBytes == 0)
+        return QString();
+    const QString size = formatSize(int64_t(m.indexBytes));
+    if (m.onDisk && m.changeBytes > 0)
+        return tr("index %1, read from the index file on disk, plus %2 of recent changes in memory "
+                  "until the next save")
+            .arg(size, formatSize(int64_t(m.changeBytes)));
+    if (m.onDisk)
+        return tr("index %1, read from the index file on disk").arg(size);
+    if (!m.canUseDisk)
+        return tr("index %1, in memory (an encrypted or forgotten index always stays in memory)").arg(size);
+    return tr("index %1, in memory").arg(size);
 }

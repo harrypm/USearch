@@ -7,8 +7,12 @@
 #include "core/scanner.h"
 #include "core/update.h"
 
+#include <QDirIterator>
+#include <QMap>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+
+#include <random>
 
 #ifndef _WIN32
 #include <unistd.h>
@@ -166,10 +170,8 @@ private Q_SLOTS:
         QCOMPARE(listing(*updated), listing(*full));
         // Merged name order must equal a full sort.
         QStringList updOrder, fullOrder;
-        for (uint32_t id : updated->byName)
-            updOrder << QString::fromStdString(updated->path(id));
-        for (uint32_t id : full->byName)
-            fullOrder << QString::fromStdString(full->path(id));
+        updated->forEachByName([&](uint32_t id) { updOrder << QString::fromStdString(updated->path(id)); });
+        full->forEachByName([&](uint32_t id) { fullOrder << QString::fromStdString(full->path(id)); });
         QCOMPARE(updOrder, fullOrder);
         QCOMPARE(updated->fileCount, full->fileCount);
         QCOMPARE(updated->folderCount, full->folderCount);
@@ -180,6 +182,200 @@ private Q_SLOTS:
         // A recursive refresh of the root also matches.
         auto again = applyRefresh(*before, {{normalizePath(root), true}}, s);
         QCOMPARE(listing(*again), listing(*full));
+    }
+
+    // Live updates change only what changed (stable ids, deleted marks, additions at
+    // the end, copied blocks). Chains of random changes must always give the same
+    // index as a full scan: paths, file sizes, every folder total, name order,
+    // counts and search results; also after saving and reading back from the file.
+    void liveUpdateChainsMatchFullScan()
+    {
+        const QString root = m_tmp.path() + QStringLiteral("/chain");
+        std::mt19937 rng(20261206);
+        auto pick = [&rng](int n) { return int(std::uniform_int_distribution<int>(0, n - 1)(rng)); };
+        int serial = 0;
+        auto newName = [&serial](const char *prefix) { return QStringLiteral("%1%2").arg(QLatin1String(prefix)).arg(++serial); };
+        // Starting tree: a few levels, shared names in different folders.
+        for (int d = 0; d < 6; ++d) {
+            for (int f = 0; f < 5; ++f)
+                makeFile(QStringLiteral("%1/dir%2/sub%3/file%4.txt").arg(root).arg(d).arg(f % 2).arg(f), 10 + f);
+            makeFile(QStringLiteral("%1/dir%2/same.txt").arg(root).arg(d), 7);
+        }
+        IndexConfig c;
+        c.roots = {root};
+        c.useNtfsMft = false;
+        std::atomic<bool> cancel{false};
+        Scanner s(c, &cancel);
+
+        auto folders = [](const Index &ix) {
+            QMap<QString, qint64> out;
+            for (uint32_t i = 0; i < ix.size(); ++i) {
+                if (ix.isDir(i) && !ix.isDeleted(i))
+                    out.insert(QString::fromStdString(ix.path(i)), ix.entries[i].size);
+            }
+            return out;
+        };
+        auto nameKeys = [](const Index &ix) {
+            QStringList out;
+            ix.forEachByName([&](uint32_t id) {
+                if (!(ix.entries[id].flags & kIsRoot))
+                    out << QString::fromStdString(std::string(ix.name(id)));
+            });
+            return out;
+        };
+        auto found = [](const std::shared_ptr<Index> &ix, const QString &q) {
+            QSet<QString> out;
+            for (uint32_t id : find(ix, q).ids)
+                out.insert(QString::fromStdString(ix->path(id)));
+            return out;
+        };
+        auto same = [&](const std::shared_ptr<Index> &a, const std::shared_ptr<Index> &b, const QString &what) {
+            if (listing(*a) != listing(*b))
+                return QStringLiteral("%1: listing differs").arg(what);
+            if (folders(*a) != folders(*b))
+                return QStringLiteral("%1: folder totals differ").arg(what);
+            if (nameKeys(*a) != nameKeys(*b))
+                return QStringLiteral("%1: name order differs").arg(what);
+            if (a->fileCount != b->fileCount || a->folderCount != b->folderCount)
+                return QStringLiteral("%1: counts %2/%3 vs %4/%5").arg(what).arg(a->fileCount).arg(a->folderCount)
+                    .arg(b->fileCount).arg(b->folderCount);
+            for (const QString &q : {QStringLiteral("txt"), QStringLiteral("same"), QStringLiteral("dir"), QString()}) {
+                if (found(a, q) != found(b, q))
+                    return QStringLiteral("%1: search '%2' differs").arg(what, q);
+            }
+            return QString();
+        };
+
+        std::shared_ptr<Index> cur = scan(c);
+        const QString db = m_tmp.path() + QStringLiteral("/chain.usdb");
+        int done[8] = {0};
+        uint64_t sawDeleted = 0, sawAdded = 0, sawCopied = 0, sawLayeredOnLayered = 0;
+        for (int round = 0; round < 24; ++round) {
+            // Everything below the root, as it is on disk now.
+            QStringList files, dirs;
+            QDirIterator it(root, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden,
+                            QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                const QString p = it.next();
+                (QFileInfo(p).isDir() ? dirs : files) << p;
+            }
+            std::vector<RefreshRequest> reqs;
+            auto changed = [&](const QString &folder) {
+                // Like a watcher: the folder whose contents changed. Sometimes a wider
+                // request instead: a recursive one on a parent, or on the whole root.
+                const int w = pick(8);
+                if (w == 0)
+                    reqs.push_back({normalizePath(root), true});
+                else if (w == 1 && folder != root)
+                    reqs.push_back({normalizePath(QFileInfo(folder).absolutePath()), true});
+                else
+                    reqs.push_back({normalizePath(folder), false});
+            };
+            const int ops = 2 + pick(6);
+            for (int op = 0; op < ops; ++op) {
+                const QString anyDir = dirs.isEmpty() || pick(4) == 0 ? root : dirs[pick(int(dirs.size()))];
+                const int kind = pick(8);
+                const size_t reqsBefore = reqs.size();
+                switch (kind) {
+                case 0: // new file
+                    makeFile(anyDir + QLatin1Char('/') + newName("new") + QStringLiteral(".txt"), 1 + pick(500));
+                    changed(anyDir);
+                    break;
+                case 1: // new nested folders
+                    makeFile(anyDir + QLatin1Char('/') + newName("nest") + QStringLiteral("/a/b/deep.txt"), 33);
+                    changed(anyDir);
+                    break;
+                case 2: // file deleted
+                    if (!files.isEmpty()) {
+                        const QString f = files.takeAt(pick(int(files.size())));
+                        if (QFile::remove(f))
+                            changed(QFileInfo(f).absolutePath());
+                    }
+                    break;
+                case 3: // file grows or shrinks
+                    if (!files.isEmpty()) {
+                        const QString f = files[pick(int(files.size()))];
+                        if (QFile::exists(f)) {
+                            makeFile(f, 1 + pick(3000));
+                            changed(QFileInfo(f).absolutePath());
+                        }
+                    }
+                    break;
+                case 4: // folder deleted with everything in it
+                    if (!dirs.isEmpty()) {
+                        const QString d = dirs[pick(int(dirs.size()))];
+                        if (QDir(d).exists() && QDir(d).removeRecursively()) {
+                            changed(QFileInfo(d).absolutePath());
+                            dirs.removeAll(d);
+                        }
+                    }
+                    break;
+                case 5: // renamed
+                    if (!files.isEmpty()) {
+                        const QString f = files.takeAt(pick(int(files.size())));
+                        if (QFile::exists(f)
+                            && QFile::rename(f, QFileInfo(f).absolutePath() + QLatin1Char('/') + newName("ren") + QStringLiteral(".txt")))
+                            changed(QFileInfo(f).absolutePath());
+                    }
+                    break;
+                case 6: // only the case of the name changes
+                    if (!files.isEmpty()) {
+                        const QString f = files.takeAt(pick(int(files.size())));
+                        const QFileInfo fi(f);
+                        if (fi.exists() && QFile::rename(f, fi.absolutePath() + QLatin1Char('/') + fi.fileName().toUpper()))
+                            changed(fi.absolutePath());
+                    }
+                    break;
+                case 7: // a file becomes a folder of the same name
+                    if (!files.isEmpty()) {
+                        const QString f = files.takeAt(pick(int(files.size())));
+                        if (QFile::exists(f) && QFile::remove(f)) {
+                            makeFile(f + QStringLiteral("/inside.txt"), 5);
+                            changed(QFileInfo(f).absolutePath());
+                        }
+                    }
+                    break;
+                }
+                if (reqs.size() > reqsBefore)
+                    ++done[kind];
+            }
+            if (cur->layered())
+                ++sawLayeredOnLayered;
+            auto updated = applyRefresh(*cur, reqs, s);
+            QVERIFY(updated);
+            sawDeleted += updated->deleted;
+            sawAdded += updated->fresh ? updated->fresh->size() : 0;
+            sawCopied += updated->entries.privateBlocks();
+            auto full = scan(c);
+            const QString diff = same(updated, full, QStringLiteral("round %1").arg(round));
+            QVERIFY2(diff.isEmpty(), qPrintable(diff));
+            cur = updated;
+            if (round % 4 == 3) {
+                // Saved (compacted) and read back from the file; later rounds build on that.
+                QString err;
+                QVERIFY2(saveIndex(*cur, db, c.fingerprint(), &err), qPrintable(err));
+                auto back = loadIndex(db, c.fingerprint(), &err, nullptr, LoadMode::Mapped);
+                QVERIFY2(back && back->isMapped() && !back->layered(), qPrintable(err));
+                QCOMPARE(back->size(), cur->liveCount());
+                const QString d2 = same(back, full, QStringLiteral("round %1 saved").arg(round));
+                QVERIFY2(d2.isEmpty(), qPrintable(d2));
+                // Compacting in memory gives the same.
+                const QString d3 = same(copyToMemory(*cur), full, QStringLiteral("round %1 in memory").arg(round));
+                QVERIFY2(d3.isEmpty(), qPrintable(d3));
+                cur = back;
+            }
+        }
+        // The test is only worth something if every kind of change really happened.
+        for (int k = 0; k < 8; ++k)
+            QVERIFY2(done[k] > 0, qPrintable(QStringLiteral("change kind %1 never happened").arg(k)));
+        QVERIFY(sawDeleted > 0);
+        QVERIFY(sawAdded > 0);
+        QVERIFY(sawCopied > 0);
+        QVERIFY(sawLayeredOnLayered > 0); // updates on top of earlier updates
+        qInfo("change kinds:%d %d %d %d %d %d %d %d, deleted marks %llu, added %llu, copied blocks %llu, rounds on top of changes %llu",
+              done[0], done[1], done[2], done[3], done[4], done[5], done[6], done[7],
+              (unsigned long long)sawDeleted, (unsigned long long)sawAdded, (unsigned long long)sawCopied,
+              (unsigned long long)sawLayeredOnLayered);
     }
 
     // Each root is published as soon as it is scanned, already sorted by name.
@@ -240,7 +436,63 @@ private Q_SLOTS:
         QCOMPARE(back->builtAtMs, ix->builtAtMs);
         QVERIFY(!back->partial);
         {
-            auto part = std::make_shared<Index>(*ix);
+            // Read in place (memory-mapped): same contents, nothing copied into memory.
+            auto mapped = loadIndex(file, m_cfg.fingerprint(), &err, nullptr, LoadMode::Mapped);
+            QVERIFY2(mapped, qPrintable(err));
+            QVERIFY(mapped->isMapped());
+            QCOMPARE(mapped->memoryBytes(), size_t(0));
+            QCOMPARE(mapped->dataBytes(), ix->dataBytes());
+            QCOMPARE(listing(*mapped), listing(*ix));
+            QCOMPARE(mapped->byName, ix->byName);
+            QCOMPARE(find(mapped, QStringLiteral("alpha")).ids.size(), find(ix, QStringLiteral("alpha")).ids.size());
+            // Saving over the file while it is still read (Windows moves it aside first).
+            QVERIFY2(saveIndex(*mapped, file, m_cfg.fingerprint(), &err), qPrintable(err));
+            QCOMPARE(listing(*mapped), listing(*ix)); // the old mapping still reads the old file
+            auto again = loadIndex(file, m_cfg.fingerprint(), &err, nullptr, LoadMode::Mapped);
+            QVERIFY2(again, qPrintable(err));
+            QCOMPARE(listing(*again), listing(*ix));
+            mapped.reset(); // the moved-aside copy is deleted now
+            again.reset();
+            const QStringList left = QDir(m_tmp.path()).entryList({QStringLiteral("index.usdb.old-*")}, QDir::Files);
+            QVERIFY2(left.isEmpty(), qPrintable(left.join(QLatin1Char(' '))));
+        }
+        {
+            // An older (version 2, unaligned) file with "read from disk" asked for: it is
+            // copied into memory, and the mapping stays valid until the copy is done.
+            QFile f3(file);
+            QVERIFY(f3.open(QIODevice::ReadOnly));
+            const QByteArray v3 = f3.readAll();
+            f3.close();
+            auto u64 = [&v3](int off) {
+                quint64 v;
+                std::memcpy(&v, v3.constData() + off, 8);
+                return v;
+            };
+            const quint64 n = u64(16), namesBytes = u64(24), foldedBytes = u64(32), roots = u64(40);
+            auto pad = [](quint64 b) { return (b + 7) & ~quint64(7); };
+            QByteArray v2 = v3.left(112);
+            const quint32 two = 2;
+            std::memcpy(v2.data() + 8, &two, 4);
+            qint64 at = 112;
+            for (quint64 bytes : {n * quint64(sizeof(Entry)), namesBytes, foldedBytes, n * 4, roots * 4}) {
+                v2.append(v3.mid(at, qsizetype(bytes)));
+                at += qint64(pad(bytes));
+            }
+            QCOMPARE(at, v3.size());
+            const QString old = m_tmp.path() + QStringLiteral("/old-v2.usdb");
+            QFile f2(old);
+            QVERIFY(f2.open(QIODevice::WriteOnly));
+            f2.write(v2);
+            f2.close();
+            auto fromOld = loadIndex(old, m_cfg.fingerprint(), &err, nullptr, LoadMode::Mapped);
+            QVERIFY2(fromOld, qPrintable(err));
+            QVERIFY(!fromOld->isMapped());
+            QCOMPARE(listing(*fromOld), listing(*ix));
+            QCOMPARE(fromOld->byName, ix->byName);
+        }
+        {
+            auto part = loadIndex(file, m_cfg.fingerprint(), &err);
+            QVERIFY2(part, qPrintable(err));
             part->partial = true;
             const QString pf = m_tmp.path() + QStringLiteral("/partial.usdb");
             QVERIFY(saveIndex(*part, pf, m_cfg.fingerprint(), &err));

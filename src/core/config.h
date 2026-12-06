@@ -36,6 +36,7 @@ struct PrivacyConfig {
     bool encrypt = false;         // KeePass-style encrypted index file
     QString keyFile;              // optional key file remembered for the unlock prompt
     int kdfStrength = 1;          // us::KdfStrength used for the next master key: 0 fast, 1 standard, 2 strong
+    int cipher = 0;               // us::Cipher: 0 XChaCha20-Poly1305, 1 AES-256
     static PrivacyConfig load();
     void save() const;
 };
@@ -43,6 +44,17 @@ struct PrivacyConfig {
 // Pinned files and folders (full native paths), shown at the top of results.
 QStringList loadPins();
 void savePins(const QStringList &paths);
+
+// Memory limit for the index in MiB ("memory/limitMiB"): 256 by default, or 1-16 GiB.
+constexpr int kDefaultMemoryLimitMiB = 256;
+QList<int> memoryLimitChoicesMiB();
+int loadMemoryLimitMiB();
+void saveMemoryLimitMiB(int mib);
+
+// Locations (index roots) searches are limited to ("search/locations"); empty = all.
+// Only filters results: indexing is not affected.
+QStringList loadSearchLocations();
+void saveSearchLocations(const QStringList &roots);
 
 // Cleans a user-given path: absolute, native separators, no trailing separator
 // (except a drive root "C:\" or "/").

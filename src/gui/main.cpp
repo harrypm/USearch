@@ -71,8 +71,12 @@ int main(int argc, char **argv)
     else
         manager.setDatabasePath(us::defaultDatabasePath());
 
+    // Memory limit: above it a plain saved index is read in place from its file.
+    manager.setMemoryLimitMiB(us::loadMemoryLimitMiB());
+
     // Privacy: forget-on-restart, or a KeePass-style unlock before anything loads.
     us::PrivacyConfig privacy = us::PrivacyConfig::load();
+    manager.setCipher(us::Cipher(privacy.cipher));
     bool loadSaved = !p.isSet(fresh);
     if (privacy.forgetOnRestart) {
         manager.setPersistence(us::IndexManager::Persistence::None); // shreds leftovers

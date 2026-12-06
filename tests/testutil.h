@@ -60,7 +60,7 @@ inline QSet<QString> listing(const us::Index &ix)
 {
     QSet<QString> out;
     for (uint32_t i = 0; i < ix.size(); ++i) {
-        if (ix.entries[i].flags & us::kIsRoot)
+        if (ix.entries[i].flags & (us::kIsRoot | us::kIsDeleted))
             continue;
         QString s = QString::fromStdString(ix.path(i));
         if (!ix.isDir(i))

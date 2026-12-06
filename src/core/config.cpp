@@ -127,6 +127,7 @@ PrivacyConfig PrivacyConfig::load()
     p.encrypt = s.value(QStringLiteral("privacy/encrypt"), false).toBool();
     p.keyFile = s.value(QStringLiteral("privacy/keyFile")).toString();
     p.kdfStrength = qBound(0, s.value(QStringLiteral("privacy/kdfStrength"), 1).toInt(), 2);
+    p.cipher = qBound(0, s.value(QStringLiteral("privacy/cipher"), 0).toInt(), 1);
     return p;
 }
 
@@ -137,6 +138,37 @@ void PrivacyConfig::save() const
     s.setValue(QStringLiteral("privacy/encrypt"), encrypt);
     s.setValue(QStringLiteral("privacy/keyFile"), keyFile);
     s.setValue(QStringLiteral("privacy/kdfStrength"), kdfStrength);
+    s.setValue(QStringLiteral("privacy/cipher"), cipher);
+}
+
+QList<int> memoryLimitChoicesMiB()
+{
+    return {256, 1024, 2048, 4096, 8192, 16384};
+}
+
+int loadMemoryLimitMiB()
+{
+    const int v = QSettings().value(QStringLiteral("memory/limitMiB"), kDefaultMemoryLimitMiB).toInt();
+    return memoryLimitChoicesMiB().contains(v) ? v : kDefaultMemoryLimitMiB;
+}
+
+void saveMemoryLimitMiB(int mib)
+{
+    QSettings().setValue(QStringLiteral("memory/limitMiB"), mib);
+}
+
+QStringList loadSearchLocations()
+{
+    return QSettings().value(QStringLiteral("search/locations")).toStringList();
+}
+
+void saveSearchLocations(const QStringList &roots)
+{
+    QSettings s;
+    if (roots.isEmpty())
+        s.remove(QStringLiteral("search/locations"));
+    else
+        s.setValue(QStringLiteral("search/locations"), roots);
 }
 
 QStringList loadPins()

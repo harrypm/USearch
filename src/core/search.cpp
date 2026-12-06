@@ -87,21 +87,30 @@ std::vector<uint32_t> resolvePaths(const Index &ix, const std::vector<std::strin
             continue; // a root or nothing: roots are never results
         const std::string folded = foldCase(std::string_view(p).substr(slash + 1, cut - slash - 1));
         const std::string_view want(p.data(), cut);
-        auto lo = std::lower_bound(ix.byName.begin(), ix.byName.end(), folded,
-                                   [&ix](uint32_t id, const std::string &f) { return ix.foldedName(id) < f; });
         uint32_t found = kNoParent;
-        for (auto it = lo; it != ix.byName.end() && ix.foldedName(*it) == folded; ++it) {
-            candidate.clear();
-            ix.appendPath(*it, candidate, false);
-            if (candidate == want) {
-                found = *it;
-                break;
-            }
+        // Candidates with this name: in the base name order and among live-update additions.
+        auto look = [&](const uint32_t *first, const uint32_t *last) {
+            const uint32_t *lo = std::lower_bound(first, last, folded, [&ix](uint32_t id, const std::string &f) {
+                return ix.foldedName(id) < f;
+            });
+            for (const uint32_t *it = lo; it != last && ix.foldedName(*it) == folded; ++it) {
+                if (ix.isDeleted(*it))
+                    continue;
+                candidate.clear();
+                ix.appendPath(*it, candidate, false);
+                if (candidate == want) {
+                    found = *it;
+                    return true;
+                }
 #if defined(_WIN32) || defined(__APPLE__)
-            if (found == kNoParent && foldCase(candidate) == foldCase(want))
-                found = *it; // same path in another case; keep looking for an exact one
+                if (found == kNoParent && foldCase(candidate) == foldCase(want))
+                    found = *it; // same path in another case; keep looking for an exact one
 #endif
-        }
+            }
+            return false;
+        };
+        if (!look(ix.byName.begin(), ix.byName.end()) && ix.fresh)
+            look(ix.fresh->data(), ix.fresh->data() + ix.fresh->size());
         if (found != kNoParent)
             out.push_back(found);
     }
@@ -199,9 +208,45 @@ void groupDuplicates(const Index &ix, uint8_t mode, std::vector<uint32_t> &ids,
     *extraCopyBytes = bySize ? extra : 0;
 }
 
+bool sameRootPath(std::string_view a, std::string_view b)
+{
+    auto trim = [](std::string_view s) {
+        while (s.size() > 1 && (s.back() == kSep || s.back() == '/'))
+            s.remove_suffix(1);
+        return s;
+    };
+    a = trim(a);
+    b = trim(b);
+#if defined(_WIN32) || defined(__APPLE__)
+    return foldCase(a) == foldCase(b);
+#else
+    return a == b;
+#endif
+}
+
+std::vector<uint8_t> entriesUnder(const Index &ix, const std::vector<std::string> &rootPaths)
+{
+    std::vector<uint8_t> in(ix.size(), 0);
+    for (uint32_t r : ix.roots) {
+        for (const std::string &p : rootPaths) {
+            if (sameRootPath(ix.name(r), p)) {
+                in[r] = 1;
+                break;
+            }
+        }
+    }
+    // Parents always have lower ids, so one forward pass spreads the mark down.
+    for (size_t i = 0; i < in.size(); ++i) {
+        const uint32_t p = ix.entries[i].parent;
+        if (p != kNoParent && in[p])
+            in[i] = 1;
+    }
+    return in;
+}
+
 SearchResult runSearch(const IndexPtr &index, const Query &query, SortKey key, bool desc,
                        const std::function<bool()> &cancelled, int threads,
-                       const std::vector<uint32_t> *pinned)
+                       const std::vector<uint32_t> *pinned, const std::vector<uint8_t> *within)
 {
     const auto t0 = std::chrono::steady_clock::now();
     SearchResult res;
@@ -209,13 +254,27 @@ SearchResult runSearch(const IndexPtr &index, const Query &query, SortKey key, b
     if (!index)
         return res;
     const Index &ix = *index;
-    const size_t n = ix.byName.size();
+    if (within && within->size() != ix.size())
+        within = nullptr; // made for another index: never filter by mistake
+    auto inside = [within](uint32_t id) { return !within || (*within)[id]; };
+    constexpr uint8_t kSkip = kIsRoot | kIsDeleted;
+    // Two name-ordered lists: the base order, and entries added by live updates.
+    static const std::vector<uint32_t> none;
+    const std::vector<uint32_t> &added = ix.fresh ? *ix.fresh : none;
+    const size_t nb = ix.byName.size();
+    const size_t n = nb + added.size();
+    auto idAt = [&](size_t k) { return k < nb ? ix.byName[k] : added[k - nb]; };
 
+    std::vector<uint32_t> baseIds, addedIds;
     if (query.matchesEverything()) {
-        res.ids.reserve(n);
+        baseIds.reserve(nb);
         for (uint32_t id : ix.byName) {
-            if (!(ix.entries[id].flags & kIsRoot))
-                res.ids.push_back(id);
+            if (!(ix.entries[id].flags & kSkip) && inside(id))
+                baseIds.push_back(id);
+        }
+        for (uint32_t id : added) {
+            if (!(ix.entries[id].flags & kSkip) && inside(id))
+                addedIds.push_back(id);
         }
     } else {
         if (threads <= 0)
@@ -223,7 +282,9 @@ SearchResult runSearch(const IndexPtr &index, const Query &query, SortKey key, b
         if (n < 20000)
             threads = 1;
         const size_t chunk = 16384;
-        const size_t chunks = (n + chunk - 1) / chunk;
+        // Chunks never straddle the two lists, so each part stays in one name order.
+        const size_t baseChunks = (nb + chunk - 1) / chunk;
+        const size_t chunks = baseChunks + (added.size() + chunk - 1) / chunk;
         std::vector<std::vector<uint32_t>> parts(chunks);
         std::atomic<size_t> next{0};
         std::atomic<bool> stop{false};
@@ -237,11 +298,12 @@ SearchResult runSearch(const IndexPtr &index, const Query &query, SortKey key, b
                     stop = true;
                     return;
                 }
-                const size_t end = std::min(n, (c + 1) * chunk);
+                const size_t begin = c < baseChunks ? c * chunk : nb + (c - baseChunks) * chunk;
+                const size_t end = c < baseChunks ? std::min(nb, begin + chunk) : std::min(n, begin + chunk);
                 std::vector<uint32_t> &out = parts[c];
-                for (size_t k = c * chunk; k < end; ++k) {
-                    const uint32_t id = ix.byName[k];
-                    if (!(ix.entries[id].flags & kIsRoot) && query.matches(ix, id, scratch))
+                for (size_t k = begin; k < end; ++k) {
+                    const uint32_t id = idAt(k);
+                    if (!(ix.entries[id].flags & kSkip) && inside(id) && query.matches(ix, id, scratch))
                         out.push_back(id);
                 }
             }
@@ -258,11 +320,21 @@ SearchResult runSearch(const IndexPtr &index, const Query &query, SortKey key, b
             return res;
         }
         size_t total = 0;
-        for (const auto &p : parts)
-            total += p.size();
-        res.ids.reserve(total);
-        for (const auto &p : parts)
-            res.ids.insert(res.ids.end(), p.begin(), p.end());
+        for (size_t c = 0; c < baseChunks; ++c)
+            total += parts[c].size();
+        baseIds.reserve(total);
+        for (size_t c = 0; c < baseChunks; ++c)
+            baseIds.insert(baseIds.end(), parts[c].begin(), parts[c].end());
+        for (size_t c = baseChunks; c < chunks; ++c)
+            addedIds.insert(addedIds.end(), parts[c].begin(), parts[c].end());
+    }
+    if (addedIds.empty()) {
+        res.ids = std::move(baseIds);
+    } else {
+        // Equal names: the base entry first, the same order a full sort gives.
+        res.ids.resize(baseIds.size() + addedIds.size());
+        std::merge(baseIds.begin(), baseIds.end(), addedIds.begin(), addedIds.end(), res.ids.begin(),
+                   [&ix](uint32_t a, uint32_t b) { return ix.nameLess(a, b); });
     }
     if (cancelled && cancelled()) {
         res.cancelled = true;

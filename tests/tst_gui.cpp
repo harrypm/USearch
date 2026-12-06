@@ -14,6 +14,8 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFont>
+#include <QLabel>
+#include <QTabWidget>
 #include <QPushButton>
 #include <QLineEdit>
 #include <QStandardPaths>
@@ -134,8 +136,29 @@ private Q_SLOTS:
         PrivacyConfig p;
         p.encrypt = true;
         p.kdfStrength = int(KdfStrength::Strong);
-        SettingsDialog d(c, p, QString());
-        QComboBox *box = d.findChild<QComboBox *>();
+        p.cipher = int(Cipher::Aes256);
+        SettingsDialog d(c, p, QString(), nullptr, 4096, QStringLiteral("index 383 MB, in memory"));
+        // Four tabs, so the dialog fits small screens.
+        QCOMPARE(d.tabs()->count(), 4);
+        QCOMPARE(d.tabs()->tabText(2), QStringLiteral("Privacy"));
+        // Memory limit: 256 MB default, 1-16 GB choices.
+        auto *mem = d.findChild<QComboBox *>(QStringLiteral("memoryLimit"));
+        QVERIFY(mem);
+        QCOMPARE(mem->count(), 6);
+        QCOMPARE(mem->itemData(0).toInt(), 256);
+        QCOMPARE(mem->itemData(5).toInt(), 16384);
+        QCOMPARE(d.memoryLimitMiB(), 4096);
+        mem->setCurrentIndex(0);
+        QCOMPARE(d.memoryLimitMiB(), 256);
+        QVERIFY(d.findChild<QLabel *>(QStringLiteral("memoryNow")));
+        // Cipher choice.
+        auto *cipher = d.findChild<QComboBox *>(QStringLiteral("cipher"));
+        QVERIFY(cipher);
+        QCOMPARE(cipher->count(), 2);
+        QCOMPARE(d.privacy().cipher, int(Cipher::Aes256));
+        cipher->setCurrentIndex(cipher->findData(int(Cipher::XChaCha20)));
+        QCOMPARE(d.privacy().cipher, int(Cipher::XChaCha20));
+        QComboBox *box = d.findChild<QComboBox *>(QStringLiteral("kdfStrength"));
         QVERIFY(box);
         QCOMPARE(box->count(), 3);
         QCOMPARE(box->currentText(), kdfStrengthLabel(KdfStrength::Strong));

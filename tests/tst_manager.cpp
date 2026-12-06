@@ -248,6 +248,139 @@ private Q_SLOTS:
         QVERIFY(!m.snapshot()->partial);
         QCOMPARE(count(m, QStringLiteral("two")), size_t(1));
     }
+
+    // Memory limit: above it the saved index is read in place from its file; raising
+    // the limit brings it back into memory; changes go to the file at the next save.
+    void memoryLimitReadsIndexFromFile()
+    {
+        QTemporaryDir tmp;
+        const QString root = tmp.path() + QStringLiteral("/data");
+        for (int i = 0; i < 50; ++i)
+            makeFile(QStringLiteral("%1/d%2/file_%3.txt").arg(root).arg(i % 5).arg(i), 10);
+        const QString db = tmp.path() + QStringLiteral("/index.usdb");
+        IndexConfig c;
+        c.roots = {root};
+        c.useNtfsMft = false;
+        c.watch = false;
+        {
+            IndexManager m;
+            m.setDatabasePath(db);
+            m.setMemoryLimitMiB(1); // below what USearch itself needs: always over
+            m.start(c, false);
+            QVERIFY(m.waitIdle(30000));
+            QVERIFY(QFile::exists(db));
+            QVERIFY(m.snapshot()->isMapped());
+            QVERIFY(m.memoryInfo().onDisk);
+            QCOMPARE(count(m, QStringLiteral("file_")), size_t(50));
+
+            // Raised: back into memory, same contents.
+            QSignalSpy changed(&m, &IndexManager::indexChanged);
+            m.setMemoryLimitMiB(16384);
+            QVERIFY(m.waitIdle(30000));
+            QVERIFY(!m.snapshot()->isMapped());
+            QCOMPARE(changed.count(), 1);
+            QCOMPARE(count(m, QStringLiteral("file_")), size_t(50));
+
+            // Lowered again: the file already holds this index, so it is just mapped.
+            m.setMemoryLimitMiB(1);
+            QVERIFY(m.waitIdle(30000));
+            QVERIFY(m.snapshot()->isMapped());
+
+            // A change: still read from the file, with only the change on top in memory;
+            // saving compacts it into the file again.
+            const IndexPtr beforeChange = m.snapshot();
+            makeFile(root + QStringLiteral("/d0/added.txt"), 1);
+            QFile::remove(root + QStringLiteral("/d1/file_1.txt"));
+            m.requestRefresh({{nat(root + QStringLiteral("/d0")).toStdString(), false},
+                              {nat(root + QStringLiteral("/d1")).toStdString(), false}});
+            QTRY_COMPARE_WITH_TIMEOUT(count(m, QStringLiteral("added")), size_t(1), 10000);
+            QVERIFY(m.waitIdle(30000));
+            IndexPtr withChange = m.snapshot();
+            QVERIFY(withChange->isMapped());
+            QVERIFY(withChange->layered());
+            QCOMPARE(withChange->deleted, uint64_t(1));
+            QVERIFY(withChange->changeBytes() < (size_t(1) << 20));
+            QCOMPARE(withChange->liveCount(), beforeChange->size()); // one added, one deleted
+            QCOMPARE(count(m, QStringLiteral("file_1.txt")), size_t(0));
+            m.saveNow();
+            QVERIFY(m.snapshot()->isMapped());
+            QVERIFY(!m.snapshot()->layered());
+            QCOMPARE(m.snapshot()->size(), beforeChange->size());
+            QCOMPARE(listing(*m.snapshot()), listing(*withChange));
+            QCOMPARE(count(m, QStringLiteral("added")), size_t(1));
+        }
+        {
+            // Next start: loaded straight from the file, nothing copied.
+            IndexManager m;
+            m.setDatabasePath(db);
+            m.setMemoryLimitMiB(1);
+            c.watch = false;
+            m.start(c, true);
+            QTRY_VERIFY_WITH_TIMEOUT(m.snapshot() != nullptr, 10000);
+            QVERIFY(m.snapshot()->isMapped());
+            QCOMPARE(count(m, QStringLiteral("file_")), size_t(49)); // one was deleted above
+            QVERIFY(m.waitIdle(30000));
+
+            // Forget-on-restart: the index moves into memory and the file is shredded.
+            m.setPersistence(IndexManager::Persistence::None);
+            QVERIFY(!m.snapshot()->isMapped());
+            QCOMPARE(count(m, QStringLiteral("file_")), size_t(49)); // one was deleted above
+            QVERIFY(!QFile::exists(db));
+        }
+        const QStringList left = QDir(tmp.path()).entryList({QStringLiteral("index.usdb*")}, QDir::Files);
+        QVERIFY2(left.isEmpty(), qPrintable(left.join(QLatin1Char(' '))));
+    }
+
+    // Search in: only the ticked locations, results only (the index keeps everything).
+    void searchOnlyInLocations()
+    {
+        QTemporaryDir tmp;
+        const QString a = tmp.path() + QStringLiteral("/drive_a");
+        const QString b = tmp.path() + QStringLiteral("/drive_b");
+        const QString cc = tmp.path() + QStringLiteral("/drive_c");
+        makeFile(a + QStringLiteral("/report.txt"), 1);
+        makeFile(b + QStringLiteral("/sub/report.txt"), 1);
+        makeFile(cc + QStringLiteral("/deep/er/report.txt"), 1);
+        IndexConfig c;
+        c.roots = {a, b, cc};
+        c.useNtfsMft = false;
+        c.watch = false;
+        IndexManager m;
+        m.start(c, false);
+        QVERIFY(m.waitIdle(30000));
+        IndexPtr ix = m.snapshot();
+        QCOMPARE(find(ix, QStringLiteral("report")).ids.size(), size_t(3));
+        const std::vector<std::string> roots = c.nativeRoots();
+
+        auto inOnly = [&](std::vector<std::string> locs, const QString &q) {
+            const std::vector<uint8_t> within = entriesUnder(*ix, locs);
+            QString err;
+            QueryPtr query = Query::parse(q, {}, &err);
+            return runSearch(ix, *query, SortKey::Name, false, {}, 0, nullptr, &within);
+        };
+        SearchResult r = inOnly({roots[1]}, QStringLiteral("report"));
+        QCOMPARE(r.ids.size(), size_t(1));
+        QVERIFY(QString::fromStdString(ix->path(r.ids[0])).startsWith(nat(b)));
+        QCOMPARE(inOnly({roots[0], roots[2]}, QStringLiteral("report")).ids.size(), size_t(2));
+        // Match-everything is filtered too: drive_b has sub + report.txt.
+        QCOMPARE(inOnly({roots[1]}, QString()).ids.size(), size_t(2));
+        // Trailing separator / case differences still name the same location.
+        QCOMPARE(inOnly({roots[1] + std::string(1, kSep)}, QStringLiteral("report")).ids.size(), size_t(1));
+        QVERIFY(sameRootPath(roots[1], roots[1] + std::string(1, kSep)));
+
+        // Through the search controller (what the window uses).
+        SearchController sc(&m);
+        QSignalSpy done(&sc, &SearchController::finished);
+        sc.setLocations({QString::fromStdString(roots[2])});
+        sc.submit(QStringLiteral("report"), {}, SortKey::Name, false);
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        auto res = done.takeFirst().at(1).value<SearchResultPtr>();
+        QCOMPARE(res->ids.size(), size_t(1));
+        sc.setLocations({});
+        sc.submit(QStringLiteral("report"), {}, SortKey::Name, false);
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        QCOMPARE(done.takeFirst().at(1).value<SearchResultPtr>()->ids.size(), size_t(3));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestManager)

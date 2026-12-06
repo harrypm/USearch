@@ -55,7 +55,7 @@ jobs:
           $SUDO apt-get update -q
           $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
             cmake ninja-build g++ qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins qt6-wayland \
-            libgl1-mesa-dev dpkg-dev file curl ca-certificates
+            libgl1-mesa-dev libssl-dev dpkg-dev file curl ca-certificates
       - name: Build and test
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DUSEARCH_RELEASE_PACKAGE=ON

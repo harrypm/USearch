@@ -9,7 +9,7 @@ ctest --test-dir build --output-on-failure
 ```
 
 - **Windows (MSYS2 UCRT64):** `pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,qt6-base,qt6-tools}`, or run `./build-ucrt64.sh test`. It also puts the Qt and runtime DLLs next to `usearch.exe`, so an elevated restart never picks up another Qt from `PATH`.
-- **Debian / Ubuntu:** `apt install cmake ninja-build g++ qt6-base-dev qt6-qpa-plugins libgl1-mesa-dev`
+- **Debian / Ubuntu:** `apt install cmake ninja-build g++ qt6-base-dev qt6-qpa-plugins libgl1-mesa-dev libssl-dev` (libssl-dev: AES-256 for the encrypted index)
 - **macOS:** Qt from the Qt installer, Homebrew (`brew install qt`) or `pip install aqtinstall && aqt install-qt mac desktop 6.8.3 clang_64`; pass `-DCMAKE_PREFIX_PATH=<qt>/6.8.3/macos`.
 
 `-DUSEARCH_BUILD_TESTS=OFF` skips the tests.
@@ -18,13 +18,13 @@ ctest --test-dir build --output-on-failure
 | Suite | Covers |
 |---|---|
 | `tst_query` | query parser and matcher, sorting, a 1 million entry index |
-| `tst_scanner` | folder walk, excludes, live update = full scan, per-drive partial index, index file |
-| `tst_manager` | searching while a scan runs, live updates, saved index, first scan shown drive by drive |
+| `tst_scanner` | folder walk, excludes, live update = full scan (also 24 rounds of random changes, compared with a full scan after each), per-drive partial index, index file (read in place, saved over while in use, older format) |
+| `tst_manager` | searching while a scan runs, live updates, saved index, first scan shown drive by drive, memory limit, search in chosen locations |
 | `tst_ntfs` | master file table read = folder walk (runs only in an elevated shell) |
-| `tst_crypto` | Argon2id test vector (RFC 9106), encryption, tampering, key strength presets, privacy modes |
+| `tst_crypto` | Argon2id test vector (RFC 9106), AES-256-CTR test vectors (NIST SP 800-38A), both ciphers: encryption, tampering, key strength presets, privacy modes |
 | `tst_dupes` | `dupe:` grouping, content check, pins |
 | `tst_update` | versions, release picking, SHA256 refusal, the install helper end to end (portable zip / AppImage / .app) |
-| `tst_gui` | the window: typing, sorting, live updates, pins, duplicates, settings, themes |
+| `tst_gui` | the window: typing, sorting, live updates, pins, duplicates, settings tabs, themes |
 
 CI (`.github/workflows/ci.yml`) runs them on Linux x86_64 and arm64, macOS and Windows (GitHub-hosted runners, and the local Forgejo runners with the same labels).
 
@@ -56,12 +56,13 @@ usearch --no-elevate --profile demo --root U:\ --search "dupe:" --screenshot-con
 ## How it works
 | Part | File |
 |---|---|
-| Flat entry array with parent links and one name pool; name-sorted order is built once per snapshot | `src/core/index.*` |
+| Flat entry array with parent links and one name pool, in 4096-entry blocks; entry ids stay the same between live updates, and a new snapshot shares every block it does not change | `src/core/index.*` |
 | Parallel folder walk; NTFS drives first, each drive published when done | `src/core/scanner.*` |
 | Direct NTFS master file table reader | `src/core/ntfs_mft.*` |
-| "This folder changed" requests become a new snapshot that copies everything else | `src/core/update.*` |
+| "This folder changed" requests: the folder is compared with the disk; removed entries are marked deleted, new ones added at the end, changed ones updated in a copied block, folder totals adjusted | `src/core/update.*` |
 | Watchers | `src/core/watcher_win.cpp`, `watcher_linux.cpp`, `watcher_mac.cpp` |
-| Background worker: load, scan, update, swap, save | `src/core/indexmanager.*` |
+| Background worker: load, scan, update, swap, save; memory limit (read the index in place from its file, compact live-update changes at each save) | `src/core/indexmanager.*` |
+| Index file: aligned sections read in place (memory-mapped), saved compacted, an older format copied once | `src/core/database.*` |
 | Query parser and matcher, parallel search and sort, pins, `dupe:` grouping | `src/core/query.*`, `src/core/search.*` |
 | Duplicate content check | `src/core/duplicates.*` |
 | Encrypted index | `src/core/crypto.*`, `src/core/database.*` |

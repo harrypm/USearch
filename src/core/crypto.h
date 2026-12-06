@@ -4,10 +4,13 @@
 // KeePass-style protection for the saved index.
 //   composite key = BLAKE2b(BLAKE2b(password) || BLAKE2b(key file))   (key file optional)
 //   master key    = Argon2id(composite key, random salt, 128 MiB, 4 passes)
-//   file          = header + XChaCha20-Poly1305 encrypted 1 MiB chunks
+//   file          = header + 1 MiB chunks, each with a 16-byte tag, in one of two ciphers:
+//     XChaCha20-Poly1305 (file version 1), or
+//     AES-256 in counter mode + keyed BLAKE2b tag per chunk (file version 2, encrypt-then-MAC;
+//       AES from the system: Windows CNG, macOS CommonCrypto, OpenSSL on Linux)
 // The header (salt, KDF settings, nonce, size) is authenticated with every chunk,
 // and the last chunk is marked, so tampering, truncation and a wrong key are all
-// detected. Crypto primitives: Monocypher 4.0.2 (third_party/monocypher).
+// detected. Other primitives: Monocypher 4.0.2 (third_party/monocypher).
 #pragma once
 
 #include <QByteArray>
@@ -31,6 +34,9 @@ enum class KdfStrength { Fast = 0, Standard = 1, Strong = 2 };
 KdfParams kdfPreset(KdfStrength s);
 // The preset matching these settings, or Standard if none does exactly.
 KdfStrength kdfStrengthOf(const KdfParams &k);
+
+// Cipher for the encrypted index. Both use a 256-bit key.
+enum class Cipher { XChaCha20 = 0, Aes256 = 1 };
 
 class MasterKey {
 public:
@@ -56,12 +62,19 @@ MasterKeyPtr deriveMasterKey(const QByteArray &passwordUtf8, const QByteArray &k
 MasterKeyPtr deriveNewMasterKey(const QByteArray &passwordUtf8, const QByteArray &keyFileData,
                                 const KdfParams &kdf = KdfParams());
 
-QByteArray encryptBlob(const QByteArray &plain, const MasterKey &key);
+QByteArray encryptBlob(const QByteArray &plain, const MasterKey &key, Cipher cipher = Cipher::XChaCha20);
 // Returns false on a wrong key, a damaged or tampered file.
 bool decryptBlob(const QByteArray &file, const MasterKey &key, QByteArray *plain, QString *error);
 
 // Checks the key against an existing encrypted file without returning its contents.
 bool verifyMasterKey(const QString &path, const MasterKey &key);
+
+// The cipher an encrypted index file uses (XChaCha20 if it is not one).
+Cipher cipherOfFile(const QString &path);
+
+// AES-256 in counter mode (exposed for the tests): XORs the key stream starting at
+// counter block firstBlock (iv = initial 128-bit big-endian counter) into data.
+bool aes256Ctr(const uint8_t key[32], const uint8_t iv[16], uint64_t firstBlock, uint8_t *data, size_t len);
 
 // 64 random bytes for a new key file.
 QByteArray randomKeyFileData();
