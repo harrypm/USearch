@@ -6,6 +6,8 @@
 #include "core/searchcontroller.h"
 #include "core/updater.h"
 
+#include <functional>
+
 #include <QMainWindow>
 
 class QAction;
@@ -40,6 +42,14 @@ public:
     void openRow(int row);
     void showInFolder(int row);
 
+    // Deletes the selected results: to the Bin, or for good. Asks first (each time).
+    void deleteSelected(bool permanent);
+    // For tests: answers the confirmation instead of the dialog (true = go ahead).
+    void setConfirmDeleteForTest(std::function<bool(const QString &question)> answer)
+    {
+        m_confirmForTest = std::move(answer);
+    }
+
 protected:
     bool eventFilter(QObject *o, QEvent *e) override;
     void closeEvent(QCloseEvent *e) override;
@@ -68,7 +78,12 @@ private:
     void rebuildLocationMenu();
     QString memoryNowText() const;
     QList<int> selectedRows() const;
+    QStringList pathsOf(const QList<int> &rows) const;
     void copyText(const QStringList &lines);
+    void deletePaths(QStringList paths, bool permanent);
+    // A result that arrives while the user is selecting (mouse held down in the list)
+    // or has the context menu open waits until they are done.
+    void holdResults(bool hold);
 
     us::IndexManager *m_manager;
     us::SearchController *m_search;
@@ -95,4 +110,13 @@ private:
     quint64 m_lastFinished = 0;
     QString m_submittedQuery;
     QString m_shownQuery;
+    QString m_submittedFilter; // the query without the sort order
+    QString m_shownFilter;
+    int m_holdResults = 0;
+    struct Pending {
+        quint64 id = 0;
+        us::SearchResultPtr result;
+        QString error;
+    } m_pending;
+    std::function<bool(const QString &)> m_confirmForTest;
 };

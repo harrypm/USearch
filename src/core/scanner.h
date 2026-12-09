@@ -58,6 +58,9 @@ public:
 
 private:
     IndexConfig m_config;
+    // Roots inside another root: the outer walk skips them, they are scanned once, as
+    // their own location (e.g. "/" and a drive in /media/<user>, or "C:\" and "C:\Users").
+    std::vector<std::string> m_innerRoots;
     std::vector<std::string> m_excludePaths;
     std::vector<std::string> m_excludeNames; // folded patterns
     const std::atomic<bool> *m_cancel;

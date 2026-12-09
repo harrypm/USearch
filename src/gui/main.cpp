@@ -12,12 +12,34 @@
 #include <QCommandLineParser>
 #include <QIcon>
 #include <QLineEdit>
+#include <QScreen>
 #include <QTimer>
 #include <QToolButton>
 
+// Dialogs shown before the main window: in the middle of the main (primary) monitor.
+static void centerOnPrimaryScreen(QWidget *w)
+{
+    if (const QScreen *screen = QGuiApplication::primaryScreen()) {
+        w->adjustSize();
+        w->move(screen->availableGeometry().center() - w->rect().center());
+    }
+}
+
 int main(int argc, char **argv)
 {
+#ifdef USEARCH_PREFER_XCB
+    // The Linux release packages bring a Qt with only the xcb (X11) platform: on Wayland
+    // desktops it runs through XWayland. Chosen here, and not left in the environment, so
+    // programs opened from USearch start the usual way.
+    const bool chooseXcb = qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM");
+    if (chooseXcb)
+        qputenv("QT_QPA_PLATFORM", "xcb");
+#endif
     QApplication app(argc, argv);
+#ifdef USEARCH_PREFER_XCB
+    if (chooseXcb)
+        qunsetenv("QT_QPA_PLATFORM");
+#endif
     QApplication::setOrganizationName(QStringLiteral("USearch"));
     QApplication::setApplicationName(QStringLiteral("USearch"));
     QApplication::setApplicationVersion(QStringLiteral(USEARCH_VERSION));
@@ -85,6 +107,7 @@ int main(int argc, char **argv)
         manager.setPersistence(us::IndexManager::Persistence::Encrypted);
         if (us::isEncryptedIndexFile(manager.databasePath())) {
             UnlockDialog d(manager.databasePath(), privacy.keyFile);
+            centerOnPrimaryScreen(&d);
             if (d.exec() != QDialog::Accepted)
                 return 0;
             privacy.keyFile = d.keyFile();
@@ -95,6 +118,7 @@ int main(int argc, char **argv)
             // Encryption is on but there is no encrypted file yet (first run, or it was
             // forgotten): choose the password the new file will use.
             SetPasswordDialog d(privacy.keyFile, us::KdfStrength(privacy.kdfStrength));
+            centerOnPrimaryScreen(&d);
             d.setWindowTitle(QObject::tr("Master password for the new encrypted index"));
             if (d.exec() == QDialog::Accepted) {
                 privacy.keyFile = d.keyFile();

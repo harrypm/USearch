@@ -447,6 +447,7 @@ bool saveIndex(const Index &ix, const QString &file, const QByteArray &fp, QStri
             *error = e;
         return false;
     };
+    QDir().mkpath(QFileInfo(file).absolutePath());
     QSaveFile f(file);
     if (!f.open(QIODevice::WriteOnly))
         return failWith(f.errorString());

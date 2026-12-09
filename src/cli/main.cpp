@@ -61,7 +61,7 @@ int main(int argc, char **argv)
     QCommandLineOption pwStdin(QStringLiteral("password-stdin"), QStringLiteral("Read the master password for an encrypted index from the first line of stdin."));
     QCommandLineOption keyFile(QStringLiteral("key-file"), QStringLiteral("Key file for an encrypted index."), QStringLiteral("file"));
     QCommandLineOption in(QStringLiteral("in"),
-                          QStringLiteral("Only find entries inside this indexed location, e.g. C:\\ or /home (repeatable). Indexing is not affected."),
+                          QStringLiteral("Only find entries inside this indexed location or folder, e.g. C:\\, /home or a drive mounted at /media/me/USB (repeatable). Indexing is not affected."),
                           QStringLiteral("location"));
     QCommandLineOption benchUpdate(QStringLiteral("bench-update"), QStringLiteral("Time one live update (re-reading the first root folder) and exit."));
     QCommandLineOption checkUpdate(QStringLiteral("check-update"), QStringLiteral("Say whether a newer USearch is out, then exit."));
@@ -229,11 +229,8 @@ int main(int argc, char **argv)
         std::vector<std::string> locs;
         for (const QString &l : p.values(in)) {
             const std::string want = normalizePath(l);
-            bool known = false;
-            for (uint32_t r : ix->roots)
-                known = known || sameRootPath(ix->name(r), want);
-            if (!known) {
-                std::fprintf(stderr, "not an indexed location: %s (indexed:", want.c_str());
+            if (!isIndexedLocation(*ix, want)) {
+                std::fprintf(stderr, "not an indexed location or folder: %s (indexed:", want.c_str());
                 for (uint32_t r : ix->roots)
                     std::fprintf(stderr, " %s", std::string(ix->name(r)).c_str());
                 std::fprintf(stderr, ")\n");

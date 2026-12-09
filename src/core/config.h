@@ -60,6 +60,27 @@ void saveSearchLocations(const QStringList &roots);
 // (except a drive root "C:\" or "/").
 std::string normalizePath(const QString &path);
 
+// True if child is strictly inside parent (both cleaned native paths as normalizePath
+// gives them; case ignored on Windows and macOS).
+bool isInsidePath(const std::string &child, const std::string &parent);
+
+// A mounted drive (file system volume) as offered under "Search in", and the default
+// drive folders indexed on Linux.
+struct MountedDrive {
+    QString path;   // mount point, native separators
+    QString name;   // volume label, or the mount point's folder name
+    QString fsType; // ext4, ntfs, exfat, vfat, btrfs, nfs ...
+    qint64 bytesTotal = 0;
+};
+// Mounted data drives: real file systems (local disks, USB drives, network shares),
+// not system and virtual mounts (/proc, /sys, /dev, /run/user, /boot, /snap, squashfs,
+// tmpfs, overlay, AppImage mounts ...). Sorted by mount point.
+std::vector<MountedDrive> mountedDrives();
+
+// Every mount point, system and virtual ones included (/proc, bind mounts ...), as
+// native paths. Linux: /proc/self/mountinfo; elsewhere what QStorageInfo lists.
+std::vector<std::string> mountPoints();
+
 // Where the index file is stored.
 QString defaultDatabasePath();
 

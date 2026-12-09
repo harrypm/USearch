@@ -8,3 +8,4 @@ Icon=usearch
 Terminal=false
 Categories=Utility;FileTools;Qt;
 Keywords=search;find;files;everything;
+StartupWMClass=USearch

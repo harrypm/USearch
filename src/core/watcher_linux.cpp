@@ -12,6 +12,7 @@
 #include <thread>
 #include <unordered_map>
 
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
@@ -122,17 +123,49 @@ private:
         }
         index.reset(); // only the folder list was needed
         updateNote();
+        // Drives mounted or unmounted inside an indexed folder (a USB drive appearing in
+        // /media/<user>) change no folder inotify can see: the kernel flags the mount
+        // table instead (POLLPRI on /proc/self/mountinfo).
+        const int mfd = open("/proc/self/mountinfo", O_RDONLY | O_CLOEXEC);
+        std::vector<std::string> mountList = mountPoints();
+        std::set<std::string> mounts(mountList.begin(), mountList.end());
         alignas(struct inotify_event) char buf[64 * 1024];
         for (;;) {
-            struct pollfd fds[2] = {{m_ifd, POLLIN, 0}, {m_stopfd, POLLIN, 0}};
-            if (poll(fds, 2, -1) < 0) {
+            struct pollfd fds[3] = {{m_ifd, POLLIN, 0}, {m_stopfd, POLLIN, 0}, {mfd, POLLPRI, 0}};
+            if (poll(fds, mfd >= 0 ? 3 : 2, -1) < 0) {
                 if (errno == EINTR)
                     continue;
-                return;
+                break;
             }
             if (fds[1].revents)
-                return;
+                break;
             std::set<std::pair<std::string, bool>> changed;
+            if (mfd >= 0 && (fds[2].revents & (POLLPRI | POLLERR))) {
+                mountList = mountPoints();
+                std::set<std::string> now(mountList.begin(), mountList.end());
+                for (const std::set<std::string> *a : {&now, &mounts}) {
+                    const std::set<std::string> &b = a == &now ? mounts : now;
+                    for (const std::string &m : *a) {
+                        if (b.count(m))
+                            continue; // still there
+                        const bool added = a == &now;
+                        for (const std::string &r : m_roots) {
+                            if (m == r || isInsidePath(m, r)) {
+                                // The drive's folder: everything below it changed.
+                                if (added)
+                                    addTree(m);
+                                changed.insert({m, true});
+                            } else if (isInsidePath(r, m)) {
+                                // A root inside the drive (e.g. /media/me/USB/Photos).
+                                if (added)
+                                    addTree(r);
+                                changed.insert({r, true});
+                            }
+                        }
+                    }
+                }
+                mounts = std::move(now);
+            }
             for (;;) {
                 const ssize_t len = read(m_ifd, buf, sizeof(buf));
                 if (len <= 0)
@@ -168,6 +201,8 @@ private:
                 m_cb(std::move(reqs));
             }
         }
+        if (mfd >= 0)
+            close(mfd);
     }
 
     Callback m_cb;

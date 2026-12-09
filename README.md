@@ -36,7 +36,7 @@ USearch is in the spirit of Everything and built on the design of [FSearch](http
 ## What it does
 - Results as you type, spread over all CPU cores (4.3 million entries: about 25 ms per search)
 - Windows as administrator: whole NTFS drives read straight from the master file table (2 million entries in under 4 s); otherwise a parallel folder walk
-- Live updates without a rescan: NTFS change journal or folder notifications (Windows), inotify (Linux), FSEvents (macOS)
+- Live updates without a rescan: NTFS change journal or folder notifications (Windows), inotify and the mount table (Linux: drives appear and disappear as they are plugged in), FSEvents (macOS)
 - Each drive becomes searchable as soon as it is scanned; the index is saved and loads at the next start in a fraction of a second
 - Everything/FSearch-style query language: `ext:`, `size:`, `dm:`, `file:`, `folder:`, `parent:`, wildcards, regex, AND / OR / NOT
 - Search all drives, or only the ones you tick (the index keeps them all)
@@ -61,14 +61,18 @@ Download for your platform from the [latest release](https://github.com/harrypm/
 | macOS Intel | `usearch_X.Y.Z_macos_x86_64.app.zip` | |
 | macOS (both) | `usearch_X.Y.Z_macos_universal.app.zip` | One app for Intel and Apple silicon |
 
+The Linux downloads are self-contained: they bring their own Qt and libraries, and run on any x86_64 or arm64 distribution from 2018 on (Debian 10+, Ubuntu 20.04+, Mint 20+, Fedora, RHEL / Alma / Rocky 8+, openSUSE, Arch). The AppImage needs no libfuse2.
+
 macOS builds are unsigned: the first time, right-click USearch.app → Open.
 
 On Windows, **File → Always run as administrator** (or the ⚡ button in the status bar) switches on fast NTFS indexing.
 
 ## Searching
-Type in the box: results update with every key. Enter opens the selected file, Ctrl+Enter shows it in its folder, Ctrl+C copies paths, and you can drag results into other apps. Click a column header to sort by name, path, size or date.
+Type in the box: results update with every key. Enter opens the selected file, Ctrl+Enter shows it in its folder, Ctrl+C copies paths, and you can drag results into other apps. Delete moves the selected files to the Bin and Shift+Delete deletes them for good (also on the right-click menu and in File); both ask first. Drives, mount points and indexed locations are never deleted. What you select stays selected while results update. Click a column header to sort by name, path, size or date.
 
 **Search in.** The button next to the search box (also Search → Search in) limits results to the drives or indexed folders you tick: one, or several together. **All locations** searches everything again. Only the results change; every location stays indexed and up to date. The status bar says where you are searching, and the choice is remembered.
+
+**Drives on Linux.** Besides your home folder, USearch indexes the folders drives are mounted in: `/media/<user>` (Debian, Ubuntu, Mint), `/run/media/<user>` (Fedora, Arch, openSUSE) and `/mnt`. Drives plugged in or unplugged while it runs are added or removed live. Search in lists every drive mounted inside an indexed location (label, file system, size), so you can search one USB drive or disk on its own. A folder you add in Settings that lies inside another indexed folder is indexed once, as its own location.
 
 <p align="center">
   <img src="docs/images/usearch-search.png" alt="Searching ext:tbc;flac size:>5mb: eight capture and music files" width="900">

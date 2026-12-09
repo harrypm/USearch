@@ -224,16 +224,24 @@ bool sameRootPath(std::string_view a, std::string_view b)
 #endif
 }
 
-std::vector<uint8_t> entriesUnder(const Index &ix, const std::vector<std::string> &rootPaths)
+std::vector<uint8_t> entriesUnder(const Index &ix, const std::vector<std::string> &paths)
 {
     std::vector<uint8_t> in(ix.size(), 0);
-    for (uint32_t r : ix.roots) {
-        for (const std::string &p : rootPaths) {
+    std::vector<std::string> folders; // not a root: a folder inside one
+    for (const std::string &p : paths) {
+        bool root = false;
+        for (uint32_t r : ix.roots) {
             if (sameRootPath(ix.name(r), p)) {
                 in[r] = 1;
-                break;
+                root = true;
             }
         }
+        if (!root)
+            folders.push_back(p);
+    }
+    for (uint32_t id : resolvePaths(ix, folders)) {
+        if (ix.isDir(id))
+            in[id] = 1;
     }
     // Parents always have lower ids, so one forward pass spreads the mark down.
     for (size_t i = 0; i < in.size(); ++i) {
@@ -242,6 +250,16 @@ std::vector<uint8_t> entriesUnder(const Index &ix, const std::vector<std::string
             in[i] = 1;
     }
     return in;
+}
+
+bool isIndexedLocation(const Index &ix, const std::string &path)
+{
+    for (uint32_t r : ix.roots) {
+        if (sameRootPath(ix.name(r), path))
+            return true;
+    }
+    const std::vector<uint32_t> ids = resolvePaths(ix, {path});
+    return !ids.empty() && ix.isDir(ids.front());
 }
 
 SearchResult runSearch(const IndexPtr &index, const Query &query, SortKey key, bool desc,

@@ -1,7 +1,8 @@
 name: Release
 
 # Builds every download (GitHub-hosted runners, or the local Forgejo runners with the same labels):
-#   Linux x86_64 / aarch64 : usearch_<v>_linux_<arch>.deb and .AppImage
+#   Linux x86_64 / aarch64 : usearch_<v>_linux_<arch>.deb and .AppImage (self-contained,
+#                            built on AlmaLinux 8, tried on Debian 10 to the newest distributions)
 #   Windows x86_64         : usearch_<v>_windows_x86_64_setup.exe (per-user installer)
 #                            usearch_<v>_windows_x86_64_portable.zip
 #   macOS                  : usearch_<v>_macos_<x86_64|arm64|universal>.app.zip
@@ -22,7 +23,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: v
         run: |
           v="$(sed -nE 's/^project\(USearch VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)"
@@ -40,51 +41,58 @@ jobs:
         include:
           - os: ubuntu-24.04
             arch: x86_64
-            deb: amd64
           - os: ubuntu-24.04-arm
             arch: aarch64
-            deb: arm64
     runs-on: ${{ matrix.os }}
-    env:
-      V: ${{ needs.version.outputs.version }}
+    # Built on AlmaLinux 8 (glibc 2.28, 2018) with a Qt built there too, so the
+    # self-contained .deb and AppImage run on Debian 10 / Ubuntu 20.04 and everything newer.
+    container: almalinux:8
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Qt 6 and packaging tools
-        run: |
-          SUDO=""; [ "$(id -u)" != 0 ] && SUDO=sudo
-          $SUDO apt-get update -q
-          $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-            cmake ninja-build g++ qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins qt6-wayland \
-            libgl1-mesa-dev libssl-dev dpkg-dev file curl ca-certificates
-      - name: Build and test
-        run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DUSEARCH_RELEASE_PACKAGE=ON
-          cmake --build build
-          ctest --test-dir build --output-on-failure
-      - name: .deb
-        run: |
-          (cd build && cpack -G DEB)
-          mkdir -p dist
-          mv build/usearch_*.deb "dist/usearch_${V}_linux_${{ matrix.deb }}.deb"
-          dpkg-deb --info "dist/usearch_${V}_linux_${{ matrix.deb }}.deb"
-          dpkg-deb --contents "dist/usearch_${V}_linux_${{ matrix.deb }}.deb"
-      - name: Install the .deb and run it
-        run: |
-          SUDO=""; [ "$(id -u)" != 0 ] && SUDO=sudo
-          $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q "./dist/usearch_${V}_linux_${{ matrix.deb }}.deb"
-          usearch-cli --version
-          mkdir -p /tmp/us-demo/a && echo hi > /tmp/us-demo/a/hello.txt
-          usearch-cli --root /tmp/us-demo --count hello | grep -qx 1
-      - name: .AppImage
-        run: |
-          sh packaging/linux/build-appimage.sh build "$V" dist
-          cd /tmp && rm -rf squashfs-root
-          "$GITHUB_WORKSPACE/dist/usearch_${V}_linux_${{ matrix.arch }}.AppImage" --appimage-extract >/dev/null
-          LD_LIBRARY_PATH=/tmp/squashfs-root/usr/lib /tmp/squashfs-root/usr/bin/usearch-cli --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/checkout@v7
+      - name: Cache Qt (built from source, about 30 minutes when the cache is empty)
+        uses: actions/cache@v6
+        with:
+          path: /opt/qt6
+          key: qt6-el8-${{ matrix.arch }}-${{ hashFiles('packaging/linux/setup-el8.sh') }}
+      - name: Compiler, libraries and Qt
+        run: sh packaging/linux/setup-el8.sh
+      - name: Build, test, AppImage and .deb
+        run: sh packaging/linux/build-release.sh dist
+      - uses: actions/upload-artifact@v7
         with:
           name: release-linux-${{ matrix.arch }}
           path: dist/*
+
+  # Every Linux download is installed and started (CLI, and the window under Xvfb) on old
+  # and new distributions before anything is published.
+  linux-test:
+    needs: linux
+    name: Try on ${{ matrix.image }} (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        image:
+          - debian:10
+          - ubuntu:20.04
+          - ubuntu:22.04
+          - ubuntu:24.04
+          - debian:13
+          - fedora:latest
+          - opensuse/tumbleweed:latest
+        include:
+          - arch: x86_64
+            image: archlinux:latest
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist
+      - name: Install and run the .deb and the AppImage
+        run: sh packaging/linux/test-package.sh dist
 
   windows:
     needs: version
@@ -96,7 +104,7 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -134,7 +142,7 @@ jobs:
           & $iscc "/DVersion=$env:V" "/DSrc=$PWD\deploy" "/DOut=$PWD\dist" packaging\windows\usearch.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-windows-x86_64
           path: dist/*
@@ -147,7 +155,7 @@ jobs:
       V: ${{ needs.version.outputs.version }}
       QT_VERSION: 6.8.3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Qt 6 (universal), CMake and Ninja
         run: |
           TOOLS="${RUNNER_TOOL_CACHE:-$HOME/.cache/usearch-tools}"
@@ -166,19 +174,19 @@ jobs:
         run: sh packaging/macos/build-app.sh x86_64 "$V" "$QT_PREFIX" dist
       - name: arm64
         run: sh packaging/macos/build-app.sh arm64 "$V" "$QT_PREFIX" dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-macos
           path: dist/*
 
   publish:
-    needs: [version, linux, windows, macos]
+    needs: [version, linux, linux-test, windows, macos]
     runs-on: ubuntu-24.04
     env:
       V: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-*
           merge-multiple: true
@@ -188,7 +196,7 @@ jobs:
           cd dist
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: usearch-${{ env.V }}-all
           path: dist/*

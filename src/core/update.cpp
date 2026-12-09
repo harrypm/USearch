@@ -57,6 +57,9 @@ std::shared_ptr<Index> applyRefresh(const Index &old, const std::vector<RefreshR
     std::vector<uint8_t> mark(n, 0);
     for (const RefreshRequest &req : requests) {
         const std::string &p = req.path;
+        // The deepest root holding the path: a root inside another root (a drive under
+        // "/") is skipped by the outer one, so only the inner one has the folder.
+        uint32_t best = kNoParent;
         for (uint32_t r : old.roots) {
             const std::string_view rn = old.name(r);
             bool prefix = p.size() >= rn.size() && p.compare(0, rn.size(), rn) == 0;
@@ -66,9 +69,16 @@ std::shared_ptr<Index> applyRefresh(const Index &old, const std::vector<RefreshR
 #endif
             if (!prefix)
                 continue;
-            std::string_view rest = std::string_view(p).substr(rn.size());
-            if (!rest.empty() && !isSep(rest.front()) && !isSep(rn.back()))
+            const std::string_view after = std::string_view(p).substr(rn.size());
+            if (!after.empty() && !isSep(after.front()) && !isSep(rn.back()))
                 continue;
+            if (best == kNoParent || rn.size() > old.name(best).size())
+                best = r;
+        }
+        for (uint32_t r : {best}) {
+            if (r == kNoParent)
+                break;
+            std::string_view rest = std::string_view(p).substr(old.name(r).size());
             uint32_t cur = r;
             bool exact = true;
             while (!rest.empty()) {

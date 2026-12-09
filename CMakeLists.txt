@@ -15,10 +15,13 @@ option(USEARCH_RELEASE_PACKAGE "Build for a release package (enables installing 
 set(USEARCH_UPDATE_URL "https://api.github.com/repos/harrypm/USearch/releases" CACHE STRING
     "Releases API used for update checks")
 set(USEARCH_MACOS_VARIANT "universal" CACHE STRING "macOS package: universal, x86_64 or arm64")
+# Linux release packages (packaging/linux) bundle a Qt with only the xcb platform; this
+# makes the app ask for it, so Wayland desktops run it through XWayland without a warning.
+option(USEARCH_PREFER_XCB "Linux: start on the xcb (X11) platform unless QT_QPA_PLATFORM is set" OFF)
 # Tests of the updater build an older or newer copy without editing project().
 set(USEARCH_VERSION_OVERRIDE "" CACHE STRING "Version to report instead of the project version")
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Network Widgets)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Network Widgets)
 find_package(Threads REQUIRED)
 
 set(CORE_SOURCES
@@ -34,6 +37,7 @@ set(CORE_SOURCES
   src/core/searchcontroller.cpp
   src/core/crypto.cpp
   src/core/duplicates.cpp
+  src/core/fileops.cpp
   src/core/updater.cpp
   third_party/monocypher/monocypher.c
 )
@@ -59,6 +63,9 @@ target_compile_definitions(usearch_core PUBLIC USEARCH_VERSION="${USEARCH_VERSIO
   USEARCH_UPDATE_URL="${USEARCH_UPDATE_URL}" USEARCH_MACOS_VARIANT="${USEARCH_MACOS_VARIANT}")
 if(USEARCH_RELEASE_PACKAGE)
   target_compile_definitions(usearch_core PUBLIC USEARCH_RELEASE_PACKAGE=1)
+endif()
+if(USEARCH_PREFER_XCB)
+  target_compile_definitions(usearch_core PUBLIC USEARCH_PREFER_XCB=1)
 endif()
 if(WIN32)
   target_compile_definitions(usearch_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)

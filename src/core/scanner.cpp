@@ -77,6 +77,19 @@ Scanner::Scanner(const IndexConfig &config, const std::atomic<bool> *cancel, Pro
         m_excludePaths.push_back(normalizePath(p));
 #endif
     }
+    const std::vector<std::string> roots = config.nativeRoots();
+    for (const std::string &r : roots) {
+        for (const std::string &o : roots) {
+            if (isInsidePath(r, o)) {
+#if defined(_WIN32) || defined(__APPLE__)
+                m_innerRoots.push_back(foldCase(r));
+#else
+                m_innerRoots.push_back(r);
+#endif
+                break;
+            }
+        }
+    }
     for (const QString &n : config.excludeNames) {
         for (const QString &part : n.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
             const QByteArray b = part.trimmed().toUtf8();
@@ -88,7 +101,7 @@ Scanner::Scanner(const IndexConfig &config, const std::atomic<bool> *cancel, Pro
 
 bool Scanner::hasExcludes() const
 {
-    return m_config.excludeHidden || !m_excludeNames.empty() || !m_excludePaths.empty();
+    return m_config.excludeHidden || !m_excludeNames.empty() || !m_excludePaths.empty() || !m_innerRoots.empty();
 }
 
 bool Scanner::isExcluded(const std::string &fullPath, const FsItem &item) const
@@ -102,7 +115,7 @@ bool Scanner::isExcluded(const std::string &fullPath, const FsItem &item) const
                 return true;
         }
     }
-    if (item.dir && !m_excludePaths.empty()) {
+    if (item.dir && (!m_excludePaths.empty() || !m_innerRoots.empty())) {
 #if defined(_WIN32) || defined(__APPLE__)
         const std::string f = foldCase(fullPath);
 #else
@@ -111,6 +124,10 @@ bool Scanner::isExcluded(const std::string &fullPath, const FsItem &item) const
         for (const std::string &ex : m_excludePaths) {
             if (f == ex)
                 return true;
+        }
+        for (const std::string &r : m_innerRoots) {
+            if (f == r)
+                return true; // indexed as its own root
         }
     }
     return false;

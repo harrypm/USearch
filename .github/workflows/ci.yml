@@ -18,9 +18,12 @@ jobs:
             arch: x64
           - os: ubuntu-24.04-arm
             arch: arm64
+          # Oldest supported Qt for source builds: Ubuntu 22.04 / Mint 21 have Qt 6.2.
+          - os: ubuntu-22.04
+            arch: x64-qt6.2
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Qt 6 and build tools
         run: |
           SUDO=""; [ "$(id -u)" != 0 ] && SUDO=sudo
@@ -38,7 +41,7 @@ jobs:
           mkdir -p dist
           cp build/usearch build/usearch-cli LICENSE README.md assets/usearch.desktop assets/icons/usearch-256.png dist/
           tar -C dist -czf usearch-linux-${{ matrix.arch }}.tar.gz .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: usearch-linux-${{ matrix.arch }}
           path: usearch-linux-${{ matrix.arch }}.tar.gz
@@ -49,7 +52,7 @@ jobs:
     env:
       QT_VERSION: 6.8.3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Qt 6, CMake and Ninja (pip + aqtinstall, no Homebrew needed)
         run: |
           TOOLS="${RUNNER_TOOL_CACHE:-$HOME/.cache/usearch-tools}"
@@ -73,7 +76,7 @@ jobs:
           "$QT_PREFIX/bin/macdeployqt" build/usearch.app
           cp build/usearch-cli build/usearch.app/Contents/MacOS/
           ditto -c -k --keepParent build/usearch.app usearch-macos-x64.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: usearch-macos-x64
           path: usearch-macos-x64.zip
@@ -85,7 +88,7 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # A private MSYS2 for the job (not the machine's own C:\msys64).
       - uses: msys2/setup-msys2@v2
         with:
@@ -110,7 +113,7 @@ jobs:
           cp build/usearch.exe build/usearch-cli.exe LICENSE README.md dist/
           windeployqt6 --release --no-translations --no-system-d3d-compiler --no-opengl-sw dist/usearch.exe
           for dll in $(ldd dist/usearch.exe dist/usearch-cli.exe | awk '/ucrt64/ {print $3}' | sort -u); do cp -n "$dll" dist/; done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: usearch-windows-x64
           path: dist

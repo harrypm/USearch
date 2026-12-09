@@ -37,9 +37,13 @@ SearchResult runSearch(const IndexPtr &index, const Query &query, SortKey key, b
                        const std::vector<uint32_t> *pinned = nullptr,
                        const std::vector<uint8_t> *within = nullptr);
 
-// Marks (1) every entry inside the index roots named by rootPaths (native paths as
-// the roots were indexed, e.g. "C:\" or "/home"); other entries are 0.
-std::vector<uint8_t> entriesUnder(const Index &ix, const std::vector<std::string> &rootPaths);
+// Marks (1) every entry inside the locations named by paths (native paths): index
+// roots ("C:\", "/home") or any indexed folder inside one, such as a drive mounted in
+// /media/<user>; other entries are 0.
+std::vector<uint8_t> entriesUnder(const Index &ix, const std::vector<std::string> &paths);
+
+// True if path is an index root or an indexed folder (a location entriesUnder accepts).
+bool isIndexedLocation(const Index &ix, const std::string &path);
 
 // True if two root paths name the same location (case and trailing separators ignored
 // where the file system ignores them).

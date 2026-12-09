@@ -391,6 +391,94 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
         QCOMPARE(done.takeFirst().at(1).value<SearchResultPtr>()->ids.size(), size_t(3));
     }
+
+    // A drive mounted inside an indexed folder (Linux /media/<user>/USB, a macOS volume
+    // under an indexed folder) is not a root: searching only in it must still work.
+    void searchInFolderInsideLocation()
+    {
+        QTemporaryDir tmp;
+        const QString top = tmp.path() + QStringLiteral("/media");
+        makeFile(top + QStringLiteral("/USB_STICK/report.txt"), 1);
+        makeFile(top + QStringLiteral("/USB_STICK/deep/report.txt"), 1);
+        makeFile(top + QStringLiteral("/OTHER DISK/report.txt"), 1);
+        IndexConfig c;
+        c.roots = {top};
+        c.useNtfsMft = false;
+        c.watch = false;
+        IndexManager m;
+        m.start(c, false);
+        QVERIFY(m.waitIdle(30000));
+        IndexPtr ix = m.snapshot();
+        QCOMPARE(find(ix, QStringLiteral("report")).ids.size(), size_t(3));
+
+        const std::string stick = normalizePath(top + QStringLiteral("/USB_STICK"));
+        const std::string other = normalizePath(top + QStringLiteral("/OTHER DISK"));
+        QVERIFY(isIndexedLocation(*ix, stick));
+        QVERIFY(isIndexedLocation(*ix, other));
+        QVERIFY(isIndexedLocation(*ix, normalizePath(top)));
+        QVERIFY(!isIndexedLocation(*ix, normalizePath(top + QStringLiteral("/USB_STICK/report.txt")))); // a file
+        QVERIFY(!isIndexedLocation(*ix, normalizePath(top + QStringLiteral("/GONE"))));
+        QVERIFY(!isIndexedLocation(*ix, normalizePath(tmp.path())));
+
+        auto inOnly = [&](std::vector<std::string> locs) {
+            const std::vector<uint8_t> within = entriesUnder(*ix, locs);
+            QString err;
+            QueryPtr query = Query::parse(QStringLiteral("report"), {}, &err);
+            return runSearch(ix, *query, SortKey::Name, false, {}, 0, nullptr, &within).ids.size();
+        };
+        QCOMPARE(inOnly({stick}), size_t(2));
+        QCOMPARE(inOnly({other}), size_t(1));
+        QCOMPARE(inOnly({stick, other}), size_t(3));
+        QCOMPARE(inOnly({stick + std::string(1, kSep)}), size_t(2)); // trailing separator
+
+        SearchController sc(&m);
+        QSignalSpy done(&sc, &SearchController::finished);
+        sc.setLocations({QString::fromStdString(other)});
+        sc.submit(QStringLiteral("report"), {}, SortKey::Name, false);
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        QCOMPARE(done.takeFirst().at(1).value<SearchResultPtr>()->ids.size(), size_t(1));
+    }
+
+    // A root inside another root (e.g. "/" and a drive in /media/<user>) is indexed once,
+    // as its own location, and live updates inside it are not doubled either.
+    void nestedRootsIndexedOnce()
+    {
+        QTemporaryDir tmp;
+        const QString top = tmp.path() + QStringLiteral("/top");
+        const QString inner = top + QStringLiteral("/mnt/drive");
+        makeFile(top + QStringLiteral("/outside.txt"), 1);
+        makeFile(inner + QStringLiteral("/sub/inside.txt"), 1);
+        IndexConfig c;
+        c.roots = {top, inner};
+        c.useNtfsMft = false;
+        c.watch = true;
+        IndexManager m;
+        m.setDatabasePath(QString());
+        m.setUpdateDelay(200);
+        m.start(c, false);
+        QVERIFY(m.waitIdle(30000));
+        IndexPtr ix = m.snapshot();
+        QCOMPARE(find(ix, QStringLiteral("inside.txt")).ids.size(), size_t(1));
+        QCOMPARE(find(ix, QStringLiteral("outside.txt")).ids.size(), size_t(1));
+        QCOMPARE(find(ix, QStringLiteral("sub")).ids.size(), size_t(1));
+        QCOMPARE(ix->roots.size(), size_t(2));
+        // The inner root's folder is listed once (under the outer root it is skipped).
+        QCOMPARE(find(ix, QStringLiteral("drive")).ids.size(), size_t(0));
+
+        const std::vector<uint8_t> within = entriesUnder(*ix, {normalizePath(inner)});
+        QString err;
+        QueryPtr q = Query::parse(QString(), {}, &err);
+        QCOMPARE(runSearch(ix, *q, SortKey::Name, false, {}, 0, nullptr, &within).ids.size(), size_t(2)); // sub, inside.txt
+
+        QTest::qWait(500); // let the watcher settle
+        makeFile(inner + QStringLiteral("/sub/live_inside.txt"), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(count(m, QStringLiteral("live_inside")), size_t(1), 15000);
+        makeFile(top + QStringLiteral("/mnt/live_outer.txt"), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(count(m, QStringLiteral("live_outer")), size_t(1), 15000);
+        QTest::qWait(1000); // any doubled update would have landed by now
+        QCOMPARE(count(m, QStringLiteral("live_inside")), size_t(1));
+        QCOMPARE(count(m, QStringLiteral("drive")), size_t(0));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestManager)

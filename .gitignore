@@ -9,3 +9,4 @@ bench-mft.log
 
 # Prompt logs and dev notes stay local (like vrecord)
 logs/
+dist/

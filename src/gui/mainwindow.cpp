@@ -3,6 +3,7 @@
 #include "mainwindow.h"
 
 #include "core/duplicates.h"
+#include "core/fileops.h"
 #include "core/platform.h"
 #include "elevate.h"
 #include "resultmodel.h"
@@ -19,6 +20,7 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFileInfo>
+#include <QItemSelection>
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QLabel>
@@ -32,6 +34,8 @@
 #include <QPushButton>
 #include <QProgressDialog>
 #include <QRegularExpression>
+#include <QScreen>
+#include <QStyle>
 #include <QScrollBar>
 #include <QSettings>
 #include <QStatusBar>
@@ -42,7 +46,9 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include <set>
 #include <thread>
+#include <unordered_set>
 
 using namespace us;
 
@@ -73,6 +79,8 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     });
     m_locButton->setToolTip(tr("Search all indexed locations, or only the drives and folders you tick. "
                                "Indexing is not affected."));
+    // Drives come and go: the list is made again each time it opens.
+    connect(m_locMenu, &QMenu::aboutToShow, this, &MainWindow::rebuildLocationMenu);
     auto *searchRow = new QHBoxLayout;
     searchRow->setSpacing(4);
     searchRow->addWidget(m_edit, 1);
@@ -100,6 +108,7 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     m_view->setColumnWidth(ResultModel::SizeCol, 100);
     m_view->setColumnWidth(ResultModel::ModifiedCol, 150);
     m_view->installEventFilter(this);
+    m_view->viewport()->installEventFilter(this); // mouse release: apply a held result
     v->addWidget(m_view, 1);
     setCentralWidget(central);
 
@@ -136,6 +145,16 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     rescan->setShortcut(QKeySequence(Qt::Key_F5));
     QAction *settings = file->addAction(tr("&Settings…"), this, &MainWindow::openSettings);
     settings->setShortcut(QKeySequence::Preferences);
+    file->addSeparator();
+    // Delete / Shift+Delete only while the results have the focus (not in the search box).
+    QAction *bin = file->addAction(tr("Move to &Bin"), this, [this] { deleteSelected(false); });
+    bin->setShortcut(QKeySequence(Qt::Key_Delete));
+    bin->setShortcutContext(Qt::WidgetShortcut);
+    m_view->addAction(bin);
+    QAction *del = file->addAction(tr("&Delete permanently…"), this, [this] { deleteSelected(true); });
+    del->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_Delete));
+    del->setShortcutContext(Qt::WidgetShortcut);
+    m_view->addAction(del);
 #ifdef _WIN32
     file->addSeparator();
     if (!us::isElevated())
@@ -233,8 +252,17 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     const int sortCol = m_view->horizontalHeader()->sortIndicatorSection();
     m_model->setSort(SortKey(sortCol >= 0 && sortCol < ResultModel::ColumnCount ? sortCol : 0),
                      m_view->horizontalHeader()->sortIndicatorOrder() == Qt::DescendingOrder);
-    if (!s.contains(QStringLiteral("window/geometry")))
-        resize(1100, 700);
+    if (!s.contains(QStringLiteral("window/geometry"))) {
+        // First start: in the middle of the main (primary) monitor.
+        QSize size(1100, 700);
+        if (const QScreen *screen = QGuiApplication::primaryScreen()) {
+            const QRect avail = screen->availableGeometry();
+            size = size.boundedTo(avail.size());
+            setGeometry(QStyle::alignedRect(Qt::LeftToRight, Qt::AlignCenter, size, avail));
+        } else {
+            resize(size);
+        }
+    }
 
     m_pins = loadPins();
     m_search->setPins(m_pins);
@@ -572,9 +600,10 @@ void MainWindow::search()
     o.matchCase = m_case->isChecked();
     o.matchPath = m_path->isChecked();
     o.regex = m_regex->isChecked();
-    m_submittedQuery = m_edit->text() + QChar(0x1f) + QString::number(int(m_model->sortKey()))
-        + QString::number(int(m_model->sortDescending())) + QString::number(o.matchCase)
-        + QString::number(o.matchPath) + QString::number(o.regex);
+    m_submittedFilter = m_edit->text() + QChar(0x1f) + QString::number(o.matchCase) + QString::number(o.matchPath)
+        + QString::number(o.regex);
+    m_submittedQuery = m_submittedFilter + QChar(0x1f) + QString::number(int(m_model->sortKey()))
+        + QString::number(int(m_model->sortDescending()));
     m_lastSubmitted = m_search->submit(m_edit->text(), o, m_model->sortKey(), m_model->sortDescending());
 }
 
@@ -582,18 +611,96 @@ void MainWindow::onFinished(quint64 id, SearchResultPtr result, const QString &e
 {
     if (id != m_lastSubmitted)
         return; // an older search; a newer one is on its way
+    if (m_holdResults > 0 || ((QApplication::mouseButtons() & Qt::LeftButton) && m_view->viewport()->underMouse())) {
+        m_pending = {id, result, error}; // applied when the user lets go (holdResults)
+        return;
+    }
+    m_pending = {};
     const int scroll = m_view->verticalScrollBar()->value();
-    const int current = m_view->currentIndex().row();
-    // Same query on a new snapshot (files changed): stay where the user was.
-    const bool keepPlace = m_model->result() && m_shownQuery == m_submittedQuery;
+    const SearchResultPtr old = m_model->result();
+    // Same query on a new snapshot (files changed), or sorted another way: the same
+    // files stay selected, by entry (rows move when files come and go).
+    const bool keepSelection = old && old->index && m_shownFilter == m_submittedFilter;
+    const bool keepScroll = old && m_shownQuery == m_submittedQuery;
+    std::vector<uint32_t> selIds;
+    uint32_t curId = kNoParent;
+    bool allSelected = false;
+    if (keepSelection) {
+        const QModelIndexList sel = m_view->selectionModel()->selectedRows();
+        allSelected = !sel.isEmpty() && sel.size() == m_model->rowCount();
+        if (!allSelected) {
+            selIds.reserve(size_t(sel.size()));
+            for (const QModelIndex &i : sel) {
+                if (i.row() < int(old->ids.size()))
+                    selIds.push_back(old->ids[size_t(i.row())]);
+            }
+        }
+        const int cur = m_view->currentIndex().row();
+        if (cur >= 0 && cur < int(old->ids.size()))
+            curId = old->ids[size_t(cur)];
+    }
     m_shownQuery = m_submittedQuery;
+    m_shownFilter = m_submittedFilter;
     m_model->setResult(result);
     m_lastFinished = id;
-    if (keepPlace) {
-        if (current >= 0 && current < m_model->rowCount())
-            m_view->setCurrentIndex(m_model->index(current, 0));
-        m_view->verticalScrollBar()->setValue(scroll);
+    if (keepSelection && result->index) {
+        const Index &oi = *old->index;
+        const Index &ni = *result->index;
+        const bool sameIndex = old->index == result->index;
+        // Ids stay the same through live updates; after a save (compacted) or a rescan
+        // they do not, and the path finds the entry again.
+        auto mapIds = [&](std::vector<uint32_t> ids) {
+            std::vector<uint32_t> out;
+            std::vector<std::string> lost;
+            constexpr size_t kMaxByPath = 50000;
+            for (uint32_t i : ids) {
+                if (sameIndex) {
+                    out.push_back(i);
+                } else if (i < ni.size() && !ni.isDeleted(i) && ni.name(i) == oi.name(i)
+                           && (ids.size() > kMaxByPath || ni.path(i) == oi.path(i))) {
+                    out.push_back(i);
+                } else if (ids.size() <= kMaxByPath && i < oi.size()) {
+                    lost.push_back(oi.path(i));
+                }
+            }
+            for (uint32_t i : resolvePaths(ni, lost))
+                out.push_back(i);
+            return std::unordered_set<uint32_t>(out.begin(), out.end());
+        };
+        if (allSelected) {
+            m_view->selectAll();
+        } else if (!selIds.empty()) {
+            const std::unordered_set<uint32_t> want = mapIds(std::move(selIds));
+            QItemSelection selection;
+            const int cols = m_model->columnCount() - 1;
+            int start = -1;
+            const int n = int(result->ids.size());
+            for (int r = 0; r <= n; ++r) {
+                const bool in = r < n && want.count(result->ids[size_t(r)]);
+                if (in && start < 0)
+                    start = r;
+                if (!in && start >= 0) {
+                    selection.select(m_model->index(start, 0), m_model->index(r - 1, cols));
+                    start = -1;
+                }
+            }
+            m_view->selectionModel()->select(selection, QItemSelectionModel::ClearAndSelect);
+        }
+        if (curId != kNoParent) {
+            const std::unordered_set<uint32_t> cur = mapIds({curId});
+            for (size_t r = 0; r < result->ids.size() && !cur.empty(); ++r) {
+                if (cur.count(result->ids[r])) {
+                    // Only the focus moves: the selection made above stays.
+                    m_view->selectionModel()->setCurrentIndex(m_model->index(int(r), 0), QItemSelectionModel::NoUpdate);
+                    if (!keepScroll)
+                        m_view->scrollTo(m_model->index(int(r), 0));
+                    break;
+                }
+            }
+        }
     }
+    if (keepScroll)
+        m_view->verticalScrollBar()->setValue(scroll);
     const QLocale loc;
     if (!result->index) {
         // Nothing indexed yet (first scan, or locked): say so rather than "0 objects".
@@ -628,6 +735,135 @@ void MainWindow::onFinished(quint64 id, SearchResultPtr result, const QString &e
     if (!error.isEmpty())
         text += QStringLiteral("  ·  ") + error;
     m_countLabel->setText(text);
+}
+
+QStringList MainWindow::pathsOf(const QList<int> &rows) const
+{
+    QStringList out;
+    for (int r : rows)
+        out << m_model->fullPath(r);
+    return out;
+}
+
+void MainWindow::holdResults(bool hold)
+{
+    m_holdResults += hold ? 1 : -1;
+    if (m_holdResults == 0 && m_pending.result) {
+        const Pending p = m_pending;
+        m_pending = {};
+        onFinished(p.id, p.result, p.error);
+    }
+}
+
+void MainWindow::deleteSelected(bool permanent)
+{
+    deletePaths(pathsOf(selectedRows()), permanent);
+}
+
+void MainWindow::deletePaths(QStringList paths, bool permanent)
+{
+    paths.removeDuplicates();
+    paths.removeAll(QString());
+    if (paths.isEmpty())
+        return;
+    // A folder takes everything in it along: what is inside a chosen folder is not
+    // asked about (or deleted) twice.
+    std::sort(paths.begin(), paths.end());
+    QStringList chosen;
+    for (const QString &p : paths) {
+        bool inside = false;
+        for (const QString &c : chosen)
+            inside = inside || us::isInsidePath(normalizePath(p), normalizePath(c));
+        if (!inside)
+            chosen << p;
+    }
+    QStringList roots;
+    for (const std::string &r : m_manager->config().nativeRoots())
+        roots << QString::fromStdString(r);
+    QStringList refused, go;
+    for (const QString &p : chosen) {
+        const QString why = deleteRefusal(p, roots);
+        if (why.isEmpty())
+            go << p;
+        else
+            refused << why;
+    }
+    if (!refused.isEmpty()) {
+        QMessageBox::warning(this, tr("Not deleted"),
+                             tr("USearch does not delete these:") + QStringLiteral("\n\n") + refused.join(QLatin1Char('\n')));
+    }
+    if (go.isEmpty())
+        return;
+
+    int folders = 0;
+    for (const QString &p : go)
+        folders += QFileInfo(p).isDir() && !QFileInfo(p).isSymLink() ? 1 : 0;
+    const QString what = go.size() == 1 ? QDir::toNativeSeparators(go.first())
+                                        : tr("these %1 items").arg(QLocale().toString(go.size()));
+    QString question = permanent ? tr("Delete %1 permanently?").arg(what) : tr("Move %1 to the Bin?").arg(what);
+    QString detail;
+    if (go.size() > 1) {
+        const int shown = int(qMin<qsizetype>(go.size(), 12));
+        for (int i = 0; i < shown; ++i)
+            detail += QDir::toNativeSeparators(go.at(i)) + QLatin1Char('\n');
+        if (go.size() > shown)
+            detail += tr("… and %1 more").arg(go.size() - shown) + QLatin1Char('\n');
+        detail += QLatin1Char('\n');
+    }
+    if (folders > 0)
+        detail += tr("Folders go with everything in them.") + QLatin1Char(' ');
+    detail += permanent ? tr("This cannot be undone.") : tr("You can restore them from the Bin.");
+
+    bool yes;
+    if (m_confirmForTest) {
+        yes = m_confirmForTest(question + QLatin1Char('\n') + detail);
+    } else {
+        QMessageBox box(permanent ? QMessageBox::Warning : QMessageBox::Question,
+                        permanent ? tr("Delete permanently") : tr("Move to Bin"), question, QMessageBox::NoButton, this);
+        box.setInformativeText(detail);
+        QPushButton *ok = box.addButton(permanent ? tr("&Delete permanently") : tr("&Move to Bin"),
+                                        permanent ? QMessageBox::DestructiveRole : QMessageBox::AcceptRole);
+        QPushButton *cancel = box.addButton(QMessageBox::Cancel);
+        // Enter must never delete for good by accident.
+        box.setDefaultButton(permanent ? cancel : ok);
+        box.setEscapeButton(cancel);
+        box.exec();
+        yes = box.clickedButton() == ok;
+    }
+    if (!yes)
+        return;
+
+    QProgressDialog progress(permanent ? tr("Deleting…") : tr("Moving to the Bin…"), tr("Stop"), 0, int(go.size()), this);
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(400);
+    QStringList failed;
+    std::set<std::string> parents;
+    int done = 0;
+    for (const QString &p : go) {
+        if (progress.wasCanceled())
+            break;
+        progress.setValue(done++);
+        QString err;
+        const bool ok = permanent ? deletePermanently(p, &err) : moveToBin(p, &err);
+        if (!ok)
+            failed << QDir::toNativeSeparators(p) + QStringLiteral(": ") + err;
+        else if (m_pins.contains(p))
+            m_pins.removeAll(p);
+        parents.insert(normalizePath(QFileInfo(p).absolutePath()));
+    }
+    progress.setValue(int(go.size()));
+    savePins(m_pins);
+    m_search->setPins(m_pins);
+    // Show the change now rather than when the watcher reports it.
+    std::vector<RefreshRequest> reqs;
+    for (const std::string &d : parents)
+        reqs.push_back({d, false});
+    m_manager->requestRefresh(std::move(reqs));
+    if (!failed.isEmpty()) {
+        QMessageBox::warning(this, permanent ? tr("Not deleted") : tr("Not moved to the Bin"),
+                             tr("%1 of %2 could not be done:").arg(failed.size()).arg(go.size())
+                                 + QStringLiteral("\n\n") + failed.mid(0, 20).join(QLatin1Char('\n')));
+    }
 }
 
 QList<int> MainWindow::selectedRows() const
@@ -688,6 +924,13 @@ void MainWindow::contextMenu(const QPoint &pos)
     if (!m_view->selectionModel()->isRowSelected(at.row(), QModelIndex()))
         m_view->setCurrentIndex(at);
     const QList<int> rows = selectedRows();
+    // Live updates wait while the menu is open: the rows stay the ones clicked on.
+    holdResults(true);
+    struct Release {
+        MainWindow *w;
+        ~Release() { w->holdResults(false); }
+    } release{this};
+    const QStringList paths = pathsOf(rows);
     QMenu menu(this);
     menu.addAction(tr("&Open"), this, [this, rows] {
         for (int r : rows)
@@ -724,11 +967,28 @@ void MainWindow::contextMenu(const QPoint &pos)
             l << m_model->folderPath(r);
         copyText(l);
     });
+    menu.addSeparator();
+    menu.addAction(tr("Move to &Bin"), this, [this, paths] { deletePaths(paths, false); })
+        ->setShortcut(QKeySequence(Qt::Key_Delete));
+    menu.addAction(tr("&Delete permanently…"), this, [this, paths] { deletePaths(paths, true); })
+        ->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_Delete));
+    // The chosen action runs before exec() returns, so results stay held through the
+    // delete confirmation too; deleting acts on the paths captured above.
     menu.exec(m_view->viewport()->mapToGlobal(pos));
 }
 
 bool MainWindow::eventFilter(QObject *o, QEvent *e)
 {
+    if (o == m_view->viewport() && e->type() == QEvent::MouseButtonRelease && m_pending.result) {
+        // A result came while the user was selecting with the mouse: show it now.
+        QTimer::singleShot(0, this, [this] {
+            if (m_pending.result && m_holdResults == 0 && !(QApplication::mouseButtons() & Qt::LeftButton)) {
+                const Pending p = m_pending;
+                m_pending = {};
+                onFinished(p.id, p.result, p.error);
+            }
+        });
+    }
     if (e->type() == QEvent::KeyPress) {
         auto *k = static_cast<QKeyEvent *>(e);
         if (o == m_edit) {
@@ -890,7 +1150,7 @@ void MainWindow::showSyntax()
         "<tr><td><b>dm:</b>today, dm:2024-05, dm:&gt;2024-01-01, dm:2023..2024</td><td>date modified (also yesterday, thisweek, thismonth, thisyear, lastweek, lastmonth, lastyear)</td></tr>"
         "<tr><td><b>parent:</b>C:\\Users</td><td>direct children of a folder</td></tr>"
         "<tr><td><b>case:</b> <b>path:</b> <b>regex:</b> <b>exact:</b></td><td>per-term modifiers, e.g. case:README regex:^\\d+\\.txt$</td></tr>"
-        "</table><p>Keys: Enter opens, Ctrl+Enter shows in folder, Ctrl+C copies paths, F5 rescans.</p>"));
+        "</table><p>Keys: Enter opens, Ctrl+Enter shows in folder, Ctrl+C copies paths, Delete moves to the Bin, Shift+Delete deletes for good (both ask first), F5 rescans.</p>"));
 }
 
 void MainWindow::showAbout()
@@ -917,54 +1177,107 @@ void MainWindow::setLocations(const QStringList &roots)
 
 void MainWindow::rebuildLocationMenu()
 {
-    // Only locations that are indexed now; a saved one that is gone is dropped.
+    // Indexed locations, and the drives mounted inside them (a USB drive or a second
+    // disk in /media/<user>, /run/media/<user> or /mnt, a volume under an indexed folder).
     QStringList indexed;
-    for (const std::string &r : m_manager->config().nativeRoots())
+    const std::vector<std::string> roots = m_manager->config().nativeRoots();
+    for (const std::string &r : roots)
         indexed << QString::fromStdString(r);
+    auto rootOf = [&](const QString &l) -> QString {
+        for (const QString &r : indexed) {
+            if (sameRootPath(l.toStdString(), r.toStdString()))
+                return r;
+        }
+        return QString();
+    };
+    auto insideIndexed = [&](const QString &l) {
+        for (const std::string &r : roots) {
+            if (isInsidePath(l.toStdString(), r))
+                return true;
+        }
+        return false;
+    };
+    std::vector<MountedDrive> drives;
+    for (const MountedDrive &d : mountedDrives()) {
+        if (rootOf(d.path).isEmpty() && insideIndexed(d.path))
+            drives.push_back(d);
+    }
+
+    // Saved choices that are no longer indexed are dropped. A drive that is not mounted
+    // now stays chosen (it is searched again once it is plugged in).
     QStringList kept;
     for (const QString &l : m_locations) {
-        for (const QString &r : indexed) {
-            if (sameRootPath(l.toStdString(), r.toStdString())) {
-                kept << r;
-                break;
-            }
-        }
+        const QString r = rootOf(l);
+        if (!r.isEmpty())
+            kept << r;
+        else if (insideIndexed(l))
+            kept << l;
     }
     if (kept != m_locations) {
         m_locations = kept;
         saveSearchLocations(m_locations);
     }
 
+    auto addChoice = [this, &indexed](const QString &path, const QString &text) {
+        QAction *a = m_locMenu->addAction(text);
+        a->setCheckable(true);
+        a->setChecked(m_locations.contains(path));
+        a->setToolTip(tr("Tick several to search them together"));
+        connect(a, &QAction::triggered, this, [this, path, indexed](bool on) {
+            QStringList next = m_locations;
+            if (on && !next.contains(path))
+                next << path;
+            if (!on)
+                next.removeAll(path);
+            bool everyRoot = true;
+            for (const QString &r : indexed)
+                everyRoot = everyRoot && next.contains(r);
+            if (everyRoot)
+                next.clear(); // every location ticked = all
+            setLocations(next);
+        });
+    };
     m_locMenu->clear();
     QAction *all = m_locMenu->addAction(tr("All locations"));
     all->setCheckable(true);
     all->setChecked(m_locations.isEmpty());
     connect(all, &QAction::triggered, this, [this] { setLocations({}); });
     m_locMenu->addSeparator();
-    for (const QString &r : indexed) {
-        QAction *a = m_locMenu->addAction(r);
-        a->setCheckable(true);
-        a->setChecked(m_locations.contains(r));
-        a->setToolTip(tr("Tick several to search them together"));
-        connect(a, &QAction::triggered, this, [this, r](bool on) {
-            QStringList next = m_locations;
-            if (on && !next.contains(r))
-                next << r;
-            if (!on)
-                next.removeAll(r);
-            if (next.size() == m_manager->config().nativeRoots().size())
-                next.clear(); // every location ticked = all
-            setLocations(next);
-        });
+    for (const QString &r : indexed)
+        addChoice(r, r);
+    QStringList shown;
+    if (!drives.empty())
+        m_locMenu->addSection(tr("Drives"));
+    for (const MountedDrive &d : drives) {
+        QString text = d.name == QFileInfo(d.path).fileName() ? d.path : d.name + QStringLiteral("  ") + d.path;
+        text += QStringLiteral("  (%1").arg(d.fsType);
+        if (d.bytesTotal > 0)
+            text += QStringLiteral(", ") + QLocale().formattedDataSize(d.bytesTotal, 1, QLocale::DataSizeSIFormat);
+        text += QLatin1Char(')');
+        addChoice(d.path, text);
+        shown << d.path;
     }
+    for (const QString &l : m_locations) {
+        if (rootOf(l).isEmpty() && !shown.contains(l))
+            addChoice(l, tr("%1  (not mounted)").arg(l));
+    }
+
+    auto label = [&drives](const QString &l) {
+        for (const MountedDrive &d : drives) {
+            if (d.path == l)
+                return d.name;
+        }
+        return l;
+    };
     if (m_locations.isEmpty())
         m_locButton->setText(tr("All locations"));
     else if (m_locations.size() == 1)
-        m_locButton->setText(tr("In %1").arg(m_locations.first()));
+        m_locButton->setText(tr("In %1").arg(label(m_locations.first())));
     else
         m_locButton->setText(tr("In %1 locations").arg(m_locations.size()));
     m_locButton->setToolTip(m_locations.isEmpty()
-                                ? tr("Searching all indexed locations. Click to search only some of them.")
+                                ? tr("Searching all indexed locations. Click to search only some of them, "
+                                     "or one drive.")
                                 : tr("Searching only in: %1").arg(m_locations.join(QStringLiteral(", "))));
 }
 

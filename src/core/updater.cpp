@@ -107,7 +107,8 @@ PackageKind detectPackage()
     if (!appImage.isEmpty()) {
         p.kind = PackageKind::LinuxAppImage;
         p.target = appImage;
-    } else if (exeDir.startsWith(QLatin1String("/usr/"))) {
+    } else if (exeDir.startsWith(QLatin1String("/usr/")) || exeDir.startsWith(QLatin1String("/opt/usearch/"))) {
+        // The release .deb installs a self-contained tree in /opt/usearch.
         p.kind = PackageKind::LinuxDeb;
         p.target = exeDir + QStringLiteral("/usearch");
     }
@@ -428,14 +429,16 @@ void Updater::cancel()
 
 namespace {
 
+#if defined(_WIN32)
 QString psQuote(const QString &s)
 {
     QString q = s;
     q.replace(QLatin1Char('\''), QStringLiteral("''"));
     return QLatin1Char('\'') + q + QLatin1Char('\'');
 }
+#endif
 
-QString shQuote(const QString &s)
+[[maybe_unused]] QString shQuote(const QString &s)
 {
     QString q = s;
     q.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
