@@ -50,6 +50,15 @@ public:
         m_confirmForTest = std::move(answer);
     }
 
+    // Renames the current result (F2), asking for the new name.
+    void renameSelected();
+    // For tests: gives the new name instead of the dialog (empty = cancel). Problems are
+    // reported to answer again with the reason, instead of a message box.
+    void setRenameForTest(std::function<QString(const QString &current, const QString &problem)> answer)
+    {
+        m_renameForTest = std::move(answer);
+    }
+
 protected:
     bool eventFilter(QObject *o, QEvent *e) override;
     void closeEvent(QCloseEvent *e) override;
@@ -81,6 +90,8 @@ private:
     QStringList pathsOf(const QList<int> &rows) const;
     void copyText(const QStringList &lines);
     void deletePaths(QStringList paths, bool permanent);
+    void renamePathAsk(const QString &path);
+    void addOpenWithMenu(QMenu *menu, const QStringList &paths);
     // A result that arrives while the user is selecting (mouse held down in the list)
     // or has the context menu open waits until they are done.
     void holdResults(bool hold);
@@ -119,4 +130,7 @@ private:
         QString error;
     } m_pending;
     std::function<bool(const QString &)> m_confirmForTest;
+    std::function<QString(const QString &, const QString &)> m_renameForTest;
+    // Selected when the next result shows it (after a rename).
+    QString m_selectAfter;
 };

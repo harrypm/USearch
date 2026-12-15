@@ -6,12 +6,17 @@
 #include "core/fileops.h"
 #include "core/indexmanager.h"
 #include "gui/mainwindow.h"
+#include "gui/openwith.h"
 #include "gui/resultmodel.h"
 #include "gui/securitydialogs.h"
 #include "gui/settingsdialog.h"
 #include "gui/theme.h"
 
 #include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QTextStream>
+#include <QUrl>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFont>
@@ -363,6 +368,218 @@ private Q_SLOTS:
         QCOMPARE(asked.size(), 3);
         w.close();
     }
+    // F2 / Rename…: asks for the name, says what is wrong, never replaces anything, keeps
+    // pins and the selection, never renames roots or indexed locations.
+    void renameAsksAndKeepsPins()
+    {
+        QTemporaryDir tmp;
+        const QString root = tmp.path() + QStringLiteral("/ren");
+        makeFile(root + QStringLiteral("/notes.txt"), 1);
+        makeFile(root + QStringLiteral("/taken.txt"), 1);
+        makeFile(root + QStringLiteral("/old_folder/pinned_inside.txt"), 1);
+        IndexConfig c;
+        c.roots = {root};
+        c.useNtfsMft = false;
+        c.watch = true;
+        IndexManager m;
+        m.setDatabasePath(QString());
+        m.setUpdateDelay(200);
+        m.start(c, false);
+        QVERIFY(m.waitIdle(30000));
+        MainWindow w(&m);
+        w.show();
+        ResultModel *model = w.model();
+        auto *view = w.findChild<QTableView *>();
+        QVERIFY(view);
+        QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 4, 5000);
+        auto rowOf = [&](const QString &name) {
+            for (int r = 0; r < model->rowCount(); ++r) {
+                if (model->name(r) == name)
+                    return r;
+            }
+            return -1;
+        };
+        auto choose = [&](const QString &name) {
+            const int r = rowOf(name);
+            QVERIFY(r >= 0);
+            view->selectionModel()->setCurrentIndex(model->index(r, 0),
+                                                    QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        };
+        const QString pinned = QDir(root).absoluteFilePath(QStringLiteral("old_folder/pinned_inside.txt"));
+        w.setPinsForTest({pinned});
+
+        // Answers in turn; each problem is reported back before the next answer.
+        QStringList answers, problems, offered;
+        w.setRenameForTest([&](const QString &current, const QString &problem) {
+            offered << current;
+            problems << problem;
+            return answers.isEmpty() ? QString() : answers.takeFirst();
+        });
+
+        // A bad name, then a name that is taken, then a good one.
+        choose(QStringLiteral("notes.txt"));
+        answers = {QStringLiteral("a/b.txt"), QStringLiteral("taken.txt"), QStringLiteral("renamed notes.txt")};
+        w.renameSelected();
+        QCOMPARE(offered.first(), QStringLiteral("notes.txt"));
+        QCOMPARE(problems.size(), 3);
+        QVERIFY(problems.at(0).isEmpty());
+        QVERIFY2(problems.at(1).contains(QStringLiteral("/")), qPrintable(problems.at(1)));
+        QVERIFY2(problems.at(2).contains(QStringLiteral("already exists")), qPrintable(problems.at(2)));
+        QVERIFY(QFile::exists(root + QStringLiteral("/renamed notes.txt")));
+        QVERIFY(!QFile::exists(root + QStringLiteral("/notes.txt")));
+        QVERIFY(QFile::exists(root + QStringLiteral("/taken.txt")));
+        // Shown without waiting for a rescan, and selected.
+        QTRY_VERIFY_WITH_TIMEOUT(rowOf(QStringLiteral("renamed notes.txt")) >= 0, 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(view->currentIndex().row(), rowOf(QStringLiteral("renamed notes.txt")), 5000);
+        QCOMPARE(rowOf(QStringLiteral("notes.txt")), -1);
+
+        // Only the case changes (on Windows and macOS drives too).
+        problems.clear();
+        offered.clear();
+        choose(QStringLiteral("taken.txt"));
+        answers = {QStringLiteral("Taken.txt")};
+        w.renameSelected();
+        QCOMPARE(problems.size(), 1);
+        QVERIFY(QDir(root).entryList(QDir::Files).contains(QStringLiteral("Taken.txt")));
+        QTRY_VERIFY_WITH_TIMEOUT(rowOf(QStringLiteral("Taken.txt")) >= 0, 15000);
+
+        // A folder: the pin inside it follows.
+        choose(QStringLiteral("old_folder"));
+        answers = {QStringLiteral("new_folder")};
+        w.renameSelected();
+        QVERIFY(QFile::exists(root + QStringLiteral("/new_folder/pinned_inside.txt")));
+        QCOMPARE(w.pins(), QStringList{QDir(root).absoluteFilePath(QStringLiteral("new_folder/pinned_inside.txt"))});
+        QTRY_VERIFY_WITH_TIMEOUT(rowOf(QStringLiteral("new_folder")) >= 0, 15000);
+
+        // Cancelled: nothing changes.
+        choose(QStringLiteral("Taken.txt"));
+        answers = {};
+        w.renameSelected();
+        QVERIFY(QFile::exists(root + QStringLiteral("/Taken.txt")));
+
+        // Never: drive roots and indexed locations (refused before asking).
+        QVERIFY(!renameRefusal(QDir::rootPath(), {}).isEmpty());
+        QVERIFY(!renameRefusal(root, {root}).isEmpty());
+        QVERIFY(renameRefusal(root + QStringLiteral("/Taken.txt"), {root}).isEmpty());
+        QVERIFY(!invalidNameReason(QString()).isEmpty());
+        QVERIFY(!invalidNameReason(QStringLiteral("..")).isEmpty());
+        QVERIFY(invalidNameReason(QStringLiteral("fine name (1).txt")).isEmpty());
+#ifdef _WIN32
+        QVERIFY(!invalidNameReason(QStringLiteral("what?.txt")).isEmpty());
+        QVERIFY(!invalidNameReason(QStringLiteral("CON.txt")).isEmpty());
+        QVERIFY(!invalidNameReason(QStringLiteral("trailing.")).isEmpty());
+#endif
+        w.setPinsForTest({});
+        w.close();
+    }
+
+    // Open with on Linux: .desktop files, mimeapps.list defaults / added / removed, Exec
+    // field codes. Plain Qt, so it is checked on every system.
+    void openWithDesktopFiles()
+    {
+        QTemporaryDir tmp;
+        const QString apps = tmp.path() + QStringLiteral("/data/applications");
+        const QString config = tmp.path() + QStringLiteral("/config");
+        QVERIFY(QDir().mkpath(apps + QStringLiteral("/vendor")));
+        QVERIFY(QDir().mkpath(config));
+        // Exec must name a program that exists: this test binary does.
+        const QString exe = QCoreApplication::applicationFilePath();
+        auto write = [](const QString &file, const QString &text) {
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+            f.write(text.toUtf8());
+        };
+        write(apps + QStringLiteral("/editor.desktop"),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Editor\nName[xx]=Other\nExec=\"%1\" --new %F\n"
+                             "Icon=accessories-text-editor\nMimeType=text/plain;\n").arg(exe));
+        write(apps + QStringLiteral("/viewer.desktop"),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Viewer\nExec=\"%1\" \"--title=%c\" %u\n"
+                             "MimeType=text/plain;image/png;\n").arg(exe));
+        write(apps + QStringLiteral("/hidden.desktop"),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Hidden\nHidden=true\nExec=\"%1\" %f\nMimeType=text/plain;\n").arg(exe));
+        write(apps + QStringLiteral("/gone.desktop"),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Gone\nExec=/no/such/program %f\nMimeType=text/plain;\n"));
+        write(apps + QStringLiteral("/removed.desktop"),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Removed\nExec=\"%1\" %f\nMimeType=text/plain;\n").arg(exe));
+        write(apps + QStringLiteral("/vendor/added.desktop"),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Added\nExec=\"%1\"\n").arg(exe));
+        write(config + QStringLiteral("/mimeapps.list"),
+              QStringLiteral("[Default Applications]\ntext/plain=missing.desktop;viewer.desktop;\n"
+                             "[Added Associations]\ntext/plain=vendor-added.desktop;\n"
+                             "[Removed Associations]\ntext/plain=removed.desktop;\n"));
+
+        const QList<DesktopApp> all = allDesktopApps({apps});
+        QStringList allIds;
+        for (const DesktopApp &a : all)
+            allIds << a.id;
+        allIds.sort();
+        QCOMPARE(allIds, (QStringList{QStringLiteral("editor.desktop"), QStringLiteral("removed.desktop"),
+                                      QStringLiteral("vendor-added.desktop"), QStringLiteral("viewer.desktop")}));
+
+        bool firstIsDefault = false;
+        const QList<DesktopApp> forText = desktopAppsFor({QStringLiteral("text/plain")}, {apps}, {config}, &firstIsDefault);
+        QStringList ids;
+        for (const DesktopApp &a : forText)
+            ids << a.id;
+        QCOMPARE(ids, (QStringList{QStringLiteral("viewer.desktop"), QStringLiteral("vendor-added.desktop"),
+                                   QStringLiteral("editor.desktop")}));
+        QVERIFY(firstIsDefault);
+        const QList<DesktopApp> forPng = desktopAppsFor({QStringLiteral("image/png")}, {apps}, {config}, &firstIsDefault);
+        QCOMPARE(forPng.size(), 1);
+        QVERIFY(!firstIsDefault);
+
+        // %F: one command for all files; %u: one per file, as file URLs; %c the name.
+        const QStringList files = {QStringLiteral("/tmp/a b.txt"), QStringLiteral("/tmp/c.txt")};
+        DesktopApp editor = forText.at(2), viewer = forText.at(0), added = forText.at(1);
+        QCOMPARE(desktopCommands(editor, files), (QList<QStringList>{{exe, QStringLiteral("--new"), files[0], files[1]}}));
+        const QList<QStringList> v = desktopCommands(viewer, files);
+        QCOMPARE(v.size(), 2);
+        QCOMPARE(v[0], (QStringList{exe, QStringLiteral("--title=Viewer"), QUrl::fromLocalFile(files[0]).toString(QUrl::FullyEncoded)}));
+        QVERIFY(v[0].last().contains(QStringLiteral("%20")));
+        // No field code: the files go at the end.
+        QCOMPARE(desktopCommands(added, files), (QList<QStringList>{{exe, files[0], files[1]}}));
+        DesktopApp quoting;
+        quoting.name = QStringLiteral("Q");
+        quoting.icon = QStringLiteral("q-icon");
+        quoting.exec = QStringLiteral("prog \"say \\\"hi\\\"\" 100%% %i %f");
+        QCOMPARE(desktopCommands(quoting, {files[1]}),
+                 (QList<QStringList>{{QStringLiteral("prog"), QStringLiteral("say \"hi\""), QStringLiteral("100%"),
+                                      QStringLiteral("--icon"), QStringLiteral("q-icon"), files[1]}}));
+
+        // Programs started from inside an AppImage do not get the bundle's libraries.
+        const QByteArray oldLd = qgetenv("LD_LIBRARY_PATH");
+        qputenv("APPDIR", "/tmp/.mount_usearch");
+        qputenv("LD_LIBRARY_PATH", "/tmp/.mount_usearch/usr/lib:/usr/local/lib");
+        const QStringList env = launchEnvironment();
+        qunsetenv("APPDIR");
+        if (oldLd.isNull())
+            qunsetenv("LD_LIBRARY_PATH");
+        else
+            qputenv("LD_LIBRARY_PATH", oldLd);
+        QVERIFY(env.contains(QStringLiteral("LD_LIBRARY_PATH=/usr/local/lib")));
+        for (const QString &kv : env)
+            QVERIFY2(!kv.startsWith(QStringLiteral("APPDIR=")) && !kv.contains(QStringLiteral(".mount_usearch")), qPrintable(kv));
+    }
+
+    // The real system list: whatever is installed, the entries are usable.
+    void openWithSystemApps()
+    {
+        QTemporaryDir tmp;
+        const QString file = tmp.path() + QStringLiteral("/sample.txt");
+        makeFile(file, 1);
+        const QList<OpenWithApp> apps = openWithApps(file);
+        int defaults = 0;
+        for (const OpenWithApp &a : apps) {
+            QVERIFY(!a.name.isEmpty());
+            QVERIFY(!a.id.isEmpty());
+            defaults += a.isDefault ? 1 : 0;
+        }
+        QVERIFY(defaults <= 1);
+        if (defaults == 1)
+            QVERIFY(apps.first().isDefault);
+        qInfo("%d apps for .txt on this system", int(apps.size()));
+    }
+
 };
 
 QTEST_MAIN(TestGui)

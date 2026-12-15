@@ -4,6 +4,7 @@
 
 #include "core/duplicates.h"
 #include "core/fileops.h"
+#include "openwith.h"
 #include "core/platform.h"
 #include "elevate.h"
 #include "resultmodel.h"
@@ -26,6 +27,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
+#include <QDialog>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -146,6 +148,10 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     QAction *settings = file->addAction(tr("&Settings…"), this, &MainWindow::openSettings);
     settings->setShortcut(QKeySequence::Preferences);
     file->addSeparator();
+    QAction *ren = file->addAction(tr("Re&name…"), this, &MainWindow::renameSelected);
+    ren->setShortcut(QKeySequence(Qt::Key_F2));
+    ren->setShortcutContext(Qt::WidgetShortcut);
+    m_view->addAction(ren);
     // Delete / Shift+Delete only while the results have the focus (not in the search box).
     QAction *bin = file->addAction(tr("Move to &Bin"), this, [this] { deleteSelected(false); });
     bin->setShortcut(QKeySequence(Qt::Key_Delete));
@@ -701,6 +707,22 @@ void MainWindow::onFinished(quint64 id, SearchResultPtr result, const QString &e
     }
     if (keepScroll)
         m_view->verticalScrollBar()->setValue(scroll);
+    if (!m_selectAfter.isEmpty() && result->index) {
+        // The renamed item is a new entry: find it by its new path and select it.
+        const std::vector<uint32_t> ids = resolvePaths(*result->index, {normalizePath(m_selectAfter)});
+        if (!ids.empty()) {
+            for (size_t r = 0; r < result->ids.size(); ++r) {
+                if (result->ids[r] == ids.front()) {
+                    const QModelIndex i = m_model->index(int(r), 0);
+                    m_view->selectionModel()->setCurrentIndex(
+                        i, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+                    m_view->scrollTo(i);
+                    break;
+                }
+            }
+            m_selectAfter.clear();
+        }
+    }
     const QLocale loc;
     if (!result->index) {
         // Nothing indexed yet (first scan, or locked): say so rather than "0 objects".
@@ -758,6 +780,136 @@ void MainWindow::holdResults(bool hold)
 void MainWindow::deleteSelected(bool permanent)
 {
     deletePaths(pathsOf(selectedRows()), permanent);
+}
+
+void MainWindow::renameSelected()
+{
+    int row = m_view->currentIndex().isValid() ? m_view->currentIndex().row() : -1;
+    if (row < 0) {
+        const QList<int> rows = selectedRows();
+        if (rows.isEmpty())
+            return;
+        row = rows.first();
+    }
+    renamePathAsk(m_model->fullPath(row));
+}
+
+void MainWindow::renamePathAsk(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    QStringList roots;
+    for (const std::string &r : m_manager->config().nativeRoots())
+        roots << QString::fromStdString(r);
+    const QString refusal = renameRefusal(path, roots);
+    if (!refusal.isEmpty()) {
+        if (m_renameForTest)
+            m_renameForTest(QString(), refusal);
+        else
+            QMessageBox::warning(this, tr("Not renamed"), tr("USearch does not rename this:") + QStringLiteral("\n\n") + refusal);
+        return;
+    }
+    holdResults(true);
+    struct Release {
+        MainWindow *w;
+        ~Release() { w->holdResults(false); }
+    } release{this};
+    const QFileInfo fi(path);
+    const QString oldName = fi.fileName();
+    QString name = oldName, problem;
+    for (;;) {
+        if (m_renameForTest) {
+            name = m_renameForTest(name, problem);
+        } else {
+            QDialog dlg(this);
+            dlg.setWindowTitle(tr("Rename"));
+            auto *lay = new QVBoxLayout(&dlg);
+            auto *where = new QLabel(QDir::toNativeSeparators(fi.absolutePath()), &dlg);
+            where->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            lay->addWidget(where);
+            auto *edit = new QLineEdit(name, &dlg);
+            edit->setMinimumWidth(qMax(360, edit->fontMetrics().horizontalAdvance(name) + 40));
+            lay->addWidget(edit);
+            if (!problem.isEmpty()) {
+                auto *err = new QLabel(problem, &dlg);
+                err->setStyleSheet(QStringLiteral("color: #d9534f;"));
+                err->setWordWrap(true);
+                lay->addWidget(err);
+            }
+            auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+            buttons->button(QDialogButtonBox::Ok)->setText(tr("&Rename"));
+            lay->addWidget(buttons);
+            connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+            connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+            // Like a file manager: a file's name is selected without its extension.
+            const int dot = name.lastIndexOf(QLatin1Char('.'));
+            edit->setFocus();
+            if (!fi.isDir() && dot > 0)
+                edit->setSelection(0, dot);
+            else
+                edit->selectAll();
+            if (dlg.exec() != QDialog::Accepted)
+                return;
+            name = edit->text();
+        }
+        if (name.isEmpty() && m_renameForTest)
+            return; // the test cancelled
+        if (name == oldName)
+            return;
+        QString newPath, err;
+        if (renamePath(path, name, &newPath, &err)) {
+            // Pins follow the item (and everything inside a renamed folder).
+            const QString oldAbs = fi.absoluteFilePath();
+            bool pinsChanged = false;
+            for (QString &pin : m_pins) {
+                if (pin == oldAbs) {
+                    pin = newPath;
+                    pinsChanged = true;
+                } else if (pin.startsWith(oldAbs + QLatin1Char('/'))) {
+                    pin = newPath + pin.mid(oldAbs.size());
+                    pinsChanged = true;
+                }
+            }
+            if (pinsChanged) {
+                savePins(m_pins);
+                m_search->setPins(m_pins);
+            }
+            m_selectAfter = newPath;
+            // Show the change now rather than when the watcher reports it.
+            m_manager->requestRefresh({{normalizePath(fi.absolutePath()), false}});
+            return;
+        }
+        problem = tr("Could not rename: %1").arg(err);
+    }
+}
+
+void MainWindow::addOpenWithMenu(QMenu *menu, const QStringList &paths)
+{
+    if (paths.isEmpty())
+        return;
+    const QString first = paths.first();
+#ifdef _WIN32
+    // Windows has no "Open with" for folders.
+    if (QFileInfo(first).isDir())
+        return;
+#endif
+    QMenu *sub = menu->addMenu(tr("Open &with"));
+    const QList<OpenWithApp> apps = openWithApps(first);
+    for (const OpenWithApp &app : apps) {
+        const QString label = app.isDefault ? tr("%1 (default)").arg(app.name) : app.name;
+        sub->addAction(app.icon, label, this, [this, app, paths] {
+            QString err;
+            if (!openWithApp(app, paths, &err))
+                QMessageBox::warning(this, tr("Open with"), err);
+        });
+    }
+    if (!apps.isEmpty())
+        sub->addSeparator();
+    sub->addAction(tr("&Choose another app…"), this, [this, paths] {
+        QString err;
+        if (!openWithOther(paths, this, &err))
+            QMessageBox::warning(this, tr("Open with"), err);
+    });
 }
 
 void MainWindow::deletePaths(QStringList paths, bool permanent)
@@ -936,6 +1088,7 @@ void MainWindow::contextMenu(const QPoint &pos)
         for (int r : rows)
             openRow(r);
     });
+    addOpenWithMenu(&menu, paths);
     menu.addAction(tr("Show in &folder"), this, [this, rows] {
         if (!rows.isEmpty())
             showInFolder(rows.first());
@@ -968,6 +1121,9 @@ void MainWindow::contextMenu(const QPoint &pos)
         copyText(l);
     });
     menu.addSeparator();
+    const QString current = m_model->fullPath(at.row());
+    menu.addAction(tr("Re&name…"), this, [this, current] { renamePathAsk(current); })
+        ->setShortcut(QKeySequence(Qt::Key_F2));
     menu.addAction(tr("Move to &Bin"), this, [this, paths] { deletePaths(paths, false); })
         ->setShortcut(QKeySequence(Qt::Key_Delete));
     menu.addAction(tr("&Delete permanently…"), this, [this, paths] { deletePaths(paths, true); })
@@ -1150,7 +1306,7 @@ void MainWindow::showSyntax()
         "<tr><td><b>dm:</b>today, dm:2024-05, dm:&gt;2024-01-01, dm:2023..2024</td><td>date modified (also yesterday, thisweek, thismonth, thisyear, lastweek, lastmonth, lastyear)</td></tr>"
         "<tr><td><b>parent:</b>C:\\Users</td><td>direct children of a folder</td></tr>"
         "<tr><td><b>case:</b> <b>path:</b> <b>regex:</b> <b>exact:</b></td><td>per-term modifiers, e.g. case:README regex:^\\d+\\.txt$</td></tr>"
-        "</table><p>Keys: Enter opens, Ctrl+Enter shows in folder, Ctrl+C copies paths, Delete moves to the Bin, Shift+Delete deletes for good (both ask first), F5 rescans.</p>"));
+        "</table><p>Keys: Enter opens, Ctrl+Enter shows in folder, Ctrl+C copies paths, F2 renames, Delete moves to the Bin, Shift+Delete deletes for good (both ask first), F5 rescans.</p>"));
 }
 
 void MainWindow::showAbout()

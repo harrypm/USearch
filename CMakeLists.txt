@@ -102,6 +102,7 @@ add_executable(usearch WIN32 MACOSX_BUNDLE
   src/gui/theme.cpp
   src/gui/elevate.cpp
   src/gui/securitydialogs.cpp
+  src/gui/openwith.cpp
 )
 target_link_libraries(usearch PRIVATE usearch_core Qt6::Widgets)
 qt_add_resources(usearch "usearch_icons" PREFIX "/" BASE assets FILES
@@ -109,7 +110,7 @@ qt_add_resources(usearch "usearch_icons" PREFIX "/" BASE assets FILES
   assets/icons/usearch-48.png assets/icons/usearch-64.png assets/icons/usearch-128.png
   assets/icons/usearch-256.png assets/icons/usearch-512.png)
 if(WIN32)
-  target_link_libraries(usearch PRIVATE dwmapi shell32)
+  target_link_libraries(usearch PRIVATE dwmapi shell32 shlwapi ole32 uuid)
 endif()
 set_target_properties(usearch PROPERTIES
   MACOSX_BUNDLE_BUNDLE_NAME USearch
