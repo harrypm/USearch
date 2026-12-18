@@ -306,7 +306,11 @@ private Q_SLOTS:
                         const QString d = dirs[pick(int(dirs.size()))];
                         if (QDir(d).exists() && QDir(d).removeRecursively()) {
                             changed(QFileInfo(d).absolutePath());
-                            dirs.removeAll(d);
+                            // Its subfolders went too. Writing into one later in this round
+                            // would bring d back with only that path, and a watcher would have
+                            // reported a delete event in d for each item, not just one in its parent.
+                            const QString under = d + QLatin1Char('/');
+                            dirs.removeIf([&](const QString &x) { return x == d || x.startsWith(under); });
                         }
                     }
                     break;
