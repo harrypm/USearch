@@ -186,7 +186,7 @@ usearch-cli --in D:\ --in K:\ "report"           # only on these drives (repeata
 ```
 
 ## Building
-Qt 6.4 or newer, CMake 3.19 or newer and a C++17 compiler. See [docs/building.md](docs/building.md) for each platform, the tests, how it works inside, and how releases are made.
+Qt 6.2 or newer, CMake 3.19 or newer and a C++17 compiler. See [docs/building.md](docs/building.md) for each platform, the tests, how it works inside, and how releases are made.
 
 ## License
 GPL-2.0-or-later, the same as FSearch. See [LICENSE](LICENSE). USearch is an independent C++/Qt implementation of FSearch's design and contains no FSearch source code.
