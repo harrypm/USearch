@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "updater.h"
 
+#include "query.h" // formatSize
+
+#include <algorithm>
+
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -210,6 +214,7 @@ bool pickRelease(const QByteArray &json, const QString &assetSuffix, ReleaseInfo
     r.version = bestVersion;
     r.title = best.value(QStringLiteral("name")).toString();
     r.notes = best.value(QStringLiteral("body")).toString();
+    r.published = QDateTime::fromString(best.value(QStringLiteral("published_at")).toString(), Qt::ISODate);
     r.page = QUrl(best.value(QStringLiteral("html_url")).toString());
     for (const QJsonValue &a : best.value(QStringLiteral("assets")).toArray()) {
         const QJsonObject o = a.toObject();
@@ -233,6 +238,87 @@ bool pickRelease(const QByteArray &json, const QString &assetSuffix, ReleaseInfo
         return false;
     }
     return true;
+}
+
+QString prepareReleaseNotes(const ReleaseInfo &info, bool canInstall)
+{
+    // ATX headings; a closing "#" run counts only after a space ("## C#" keeps its "#").
+    static const QRegularExpression heading(QStringLiteral("^(#{1,6})\\s+(.*?)(?:\\s+#+)?\\s*$"));
+    static const QRegularExpression alert(
+        QStringLiteral("^(\\s*>\\s*)\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\]\\s*$"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression fence(QStringLiteral("^\\s{0,3}(`{3,}|~{3,})"));
+
+    QString download;
+    const QString size = info.assetSize > 0 ? QStringLiteral(" (%1)").arg(formatSize(info.assetSize)) : QString();
+    if (!info.assetName.isEmpty() && canInstall)
+        download = QObject::tr("**Install now** downloads `%1`%2, checks it against SHA256SUMS.txt, "
+                               "installs it and starts the new version.")
+                       .arg(info.assetName, size);
+    else if (!info.assetName.isEmpty())
+        download = QObject::tr("This copy cannot install updates itself. Its download is `%1`%2, "
+                               "on the release page.")
+                       .arg(info.assetName, size);
+    else
+        download = QObject::tr("The downloads are on the release page.");
+
+    QString text = info.notes;
+    text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    QStringList out;
+    QString fenceMark; // inside a fenced code block: its opening fence
+    int skipLevel = 0; // inside the Downloads section: its heading level
+    for (const QString &line : text.split(QLatin1Char('\n'))) {
+        if (!fenceMark.isEmpty()) {
+            if (line.trimmed().startsWith(fenceMark))
+                fenceMark.clear();
+            if (!skipLevel)
+                out << line;
+            continue;
+        }
+        const QRegularExpressionMatch f = fence.match(line);
+        if (f.hasMatch()) {
+            fenceMark = f.captured(1);
+            if (!skipLevel)
+                out << line;
+            continue;
+        }
+        const QRegularExpressionMatch h = heading.match(line);
+        if (skipLevel) {
+            // The section ends at the next heading of the same or a higher level, or at
+            // GitHub's "**Full Changelog**" line.
+            if (!(h.hasMatch() && h.captured(1).size() <= skipLevel)
+                && !line.startsWith(QLatin1String("**Full Changelog**")))
+                continue;
+            skipLevel = 0;
+        }
+        if (h.hasMatch()) {
+            const int level = int(h.captured(1).size());
+            const QString hashes(std::min(level + 1, 6), QLatin1Char('#'));
+            const QString title = h.captured(2);
+            if (title.compare(QLatin1String("Downloads"), Qt::CaseInsensitive) == 0
+                || title.compare(QLatin1String("Download"), Qt::CaseInsensitive) == 0) {
+                skipLevel = level;
+                out << hashes + QStringLiteral(" Download") << QString() << download << QString();
+                continue;
+            }
+            out << hashes + QLatin1Char(' ') + title;
+            continue;
+        }
+        const QRegularExpressionMatch a = alert.match(line);
+        if (a.hasMatch()) {
+            const QString kind = a.captured(2).toLower();
+            const QString label = kind.left(1).toUpper() + kind.mid(1);
+            out << a.captured(1) + QStringLiteral("**%1:**").arg(label);
+            continue;
+        }
+        out << line;
+    }
+    while (!out.isEmpty() && out.first().trimmed().isEmpty())
+        out.removeFirst();
+    while (!out.isEmpty() && out.last().trimmed().isEmpty())
+        out.removeLast();
+    return out.join(QLatin1Char('\n'));
 }
 
 Updater::Updater(QObject *parent)
@@ -341,6 +427,7 @@ void Updater::download(const ReleaseInfo &info)
         return;
     m_info = info;
     m_ready = false;
+    m_downloading = true;
     m_reply = get(info.sumsUrl);
     connect(m_reply, &QNetworkReply::finished, this, [this] {
         QNetworkReply *r = m_reply;
@@ -408,6 +495,7 @@ void Updater::finishDownload(bool ok, const QString &message)
 {
     m_file.reset();
     m_hash.reset();
+    m_downloading = false;
     emit downloadFinished(ok, message);
 }
 
@@ -420,6 +508,7 @@ void Updater::cancel()
         r->abort();
         r->deleteLater();
     }
+    m_downloading = false;
     if (m_file) {
         m_file->close();
         m_file->remove();

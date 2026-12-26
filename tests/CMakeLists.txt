@@ -26,7 +26,8 @@ usearch_test(tst_gui
   ${PROJECT_SOURCE_DIR}/src/gui/theme.cpp
   ${PROJECT_SOURCE_DIR}/src/gui/elevate.cpp
   ${PROJECT_SOURCE_DIR}/src/gui/securitydialogs.cpp
-  ${PROJECT_SOURCE_DIR}/src/gui/openwith.cpp)
+  ${PROJECT_SOURCE_DIR}/src/gui/openwith.cpp
+  ${PROJECT_SOURCE_DIR}/src/gui/updatedialog.cpp)
 target_link_libraries(tst_gui PRIVATE Qt6::Widgets)
 if(WIN32)
   target_link_libraries(tst_gui PRIVATE dwmapi shell32 shlwapi ole32 uuid)

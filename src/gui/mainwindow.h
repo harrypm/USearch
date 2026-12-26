@@ -11,7 +11,9 @@
 #include <QMainWindow>
 
 class QAction;
+class QComboBox;
 class QLabel;
+class QPushButton;
 class QMenu;
 class QLineEdit;
 class QTableView;
@@ -59,6 +61,18 @@ public:
         m_renameForTest = std::move(answer);
     }
 
+    // View menu (as in FSearch). For tests: the widgets and the column actions.
+    QComboBox *filterBox() const { return m_filterBox; }
+    QPushButton *searchButton() const { return m_searchButton; }
+    QTableView *resultView() const { return m_view; }
+    QAction *columnAction(int column) const;
+    QAction *statusBarAction() const { return m_showStatusBar; }
+    QAction *filterAction() const { return m_showFilter; }
+    QAction *searchButtonAction() const { return m_showSearchButton; }
+    // The result filter id (us::resultFilters()), e.g. "all" or "audio".
+    QString resultFilter() const;
+    void setResultFilter(const QString &id);
+
 protected:
     bool eventFilter(QObject *o, QEvent *e) override;
     void closeEvent(QCloseEvent *e) override;
@@ -73,7 +87,12 @@ private:
     void checkForUpdates(bool userAsked);
     void onUpdateChecked(bool ok, bool available, const us::ReleaseInfo &info, const QString &message);
     void showUpdateDialog(const us::ReleaseInfo &info);
+    void setUpdateAvailable(bool on);
     void downloadAndInstallNow(const us::ReleaseInfo &info);
+    // The Path column (or Name, when Path is hidden) takes the width that is left, so the
+    // list has no empty space on the right at any window size.
+    void updateStretchColumn();
+    void showColumnMenu(const QPoint &globalPos);
     bool installAndQuit(bool relaunch);
     void onFinished(quint64 id, us::SearchResultPtr result, const QString &error);
     void contextMenu(const QPoint &pos);
@@ -111,8 +130,15 @@ private:
     QStringList m_locations;      // index roots searches are limited to (empty = all)
     QToolButton *m_locButton = nullptr;
     QMenu *m_locMenu = nullptr;
+    QComboBox *m_filterBox = nullptr;
+    QPushButton *m_searchButton = nullptr;
+    QMenu *m_columnMenu = nullptr;
+    QAction *m_showStatusBar = nullptr;
+    QAction *m_showFilter = nullptr;
+    QAction *m_showSearchButton = nullptr;
     us::Updater *m_updater = nullptr;
     QToolButton *m_updateButton = nullptr;
+    QAction *m_updateAction = nullptr; // Help menu: the same as m_updateButton
     us::ReleaseInfo m_available;
     bool m_userCheck = false;
     bool m_installOnClose = false; // automatic mode: a checked update installs when USearch closes

@@ -45,6 +45,7 @@ USearch is in the spirit of Everything and built on the design of [FSearch](http
 - Memory limit (256 MB by default, up to 16 GB): a large index is read straight from its file instead of being held in memory
 - Optional privacy modes: forget the index on every restart, or an encrypted index (XChaCha20-Poly1305 or AES-256)
 - Updates itself: a daily check, checked downloads (SHA256), optional automatic install
+- Filter drop-down (Folders, Files, Audio, Pictures, Videos…) and Type / Extension columns, as in FSearch
 - Dark theme by default (Light and System in View → Theme)
 - `usearch-cli`: the same engine in a terminal
 
@@ -68,7 +69,11 @@ macOS builds are unsigned: the first time, right-click USearch.app → Open.
 On Windows, **File → Always run as administrator** (or the ⚡ button in the status bar) switches on fast NTFS indexing.
 
 ## Searching
-Type in the box: results update with every key. Enter opens the selected file, Ctrl+Enter shows it in its folder, Ctrl+C copies paths, and you can drag results into other apps. Delete moves the selected files to the Bin and Shift+Delete deletes them for good (also on the right-click menu and in File); both ask first. Drives, mount points and indexed locations are never deleted. What you select stays selected while results update. Click a column header to sort by name, path, size or date.
+Type in the box: results update with every key. Enter opens the selected file, Ctrl+Enter shows it in its folder, Ctrl+C copies paths, and you can drag results into other apps. Delete moves the selected files to the Bin and Shift+Delete deletes them for good (also on the right-click menu and in File); both ask first. Drives, mount points and indexed locations are never deleted. What you select stays selected while results update. Click a column header to sort by name, path, type, extension, size or date.
+
+**Filter.** The drop-down next to the search box shows only one kind of result: Folders, Files, Applications, Archives, Audio, Documents, Pictures or Videos (FSearch's lists). It works with any query, also in regex mode, and is remembered.
+
+**View menu.** Show or hide the status bar, the filter and a Search button. **View → Columns** (or right-click the column header) turns the Path, Type, Extension, Size and Date Modified columns on and off; Type (off at first) is the file's kind as the system names it, e.g. "MP3 Audio File" on Windows. The Path column (Name, when Path is off) takes the width that is left, so the list always fills the window.
 
 **Search in.** The button next to the search box (also Search → Search in) limits results to the drives or indexed folders you tick: one, or several together. **All locations** searches everything again. Only the results change; every location stays indexed and up to date. The status bar says where you are searching, and the choice is remembered.
 
@@ -149,7 +154,7 @@ Either way, a wrong key, tampering or a cut-off file is detected, not read.
 Overwriting a file before deleting it is best effort: SSDs and file system snapshots can keep old blocks, so turn encryption or forgetting on *before* the first scan you care about.
 
 ## Updates
-USearch checks for a new release once a day and shows **⬆ USearch X.Y.Z is available** in the status bar; Help → Check for updates checks at once. The update window shows what is new and offers **Install now**, **Skip this version** or **Later**.
+USearch checks for a new release once a day and shows **⬆ USearch X.Y.Z is available** in the status bar and the Help menu; Help → Check for updates checks at once. The update window shows the release notes, the file it will install and its size, and offers **Install now**, **Skip this version**, **Open release page** or **Later**.
 
 **Settings → Updates:**
 - **Check for updates once a day and tell me** (on by default)
@@ -175,6 +180,7 @@ usearch --profile work                           # separate settings and saved i
 usearch-cli "report ext:pdf"                     # uses the GUI's settings and saved index
 usearch-cli --root ~/Music "*.flac size:>50mb"
 usearch-cli --sort size --desc --limit 20 "file: dm:thisyear"
+usearch-cli --sort kind "ext:mp3;pdf;mkv"            # sort by file type name (type / ext: by extension)
 usearch-cli --stats "dupe:size size:>100mb"      # duplicate sets, blank line between sets
 usearch-cli --in D:\ --in K:\ "report"           # only on these drives (repeatable)
 ```

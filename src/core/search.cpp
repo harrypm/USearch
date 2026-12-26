@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "search.h"
 
+#include "filetype.h"
+
 #include <string_view>
+#include <unordered_map>
+#include <utility>
 
 #include <algorithm>
 #include <atomic>
@@ -40,6 +44,35 @@ void sortResults(const Index &ix, std::vector<uint32_t> &ids, SortKey key, bool 
             return desc ? c > 0 : c < 0;
         });
         return;
+    case SortKey::Kind: {
+        // Rank the distinct extensions by type name once (folders are rank 0), then sort
+        // by rank; the names come from a cache, so this costs one lookup per extension.
+        std::unordered_map<std::string_view, uint32_t> rankOf;
+        for (uint32_t id : ids) {
+            if (!ix.isDir(id))
+                rankOf.emplace(ix.foldedExtension(id), 0);
+        }
+        std::vector<std::pair<QString, std::string_view>> names;
+        names.reserve(rankOf.size());
+        for (const auto &kv : rankOf)
+            names.emplace_back(fileTypeName(kv.first, false), kv.first);
+        std::sort(names.begin(), names.end(), [](const auto &x, const auto &y) {
+            const int c = x.first.compare(y.first, Qt::CaseInsensitive);
+            return c != 0 ? c < 0 : x.second < y.second;
+        });
+        for (size_t r = 0; r < names.size(); ++r)
+            rankOf[names[r].second] = uint32_t(r + 1);
+        std::vector<std::pair<uint32_t, uint32_t>> keyed; // (rank, id)
+        keyed.reserve(ids.size());
+        for (uint32_t id : ids)
+            keyed.emplace_back(ix.isDir(id) ? 0u : rankOf[ix.foldedExtension(id)], id);
+        std::stable_sort(keyed.begin(), keyed.end(), [desc](const auto &x, const auto &y) {
+            return desc ? x.first > y.first : x.first < y.first;
+        });
+        for (size_t k = 0; k < ids.size(); ++k)
+            ids[k] = keyed[k].second;
+        return;
+    }
     case SortKey::Path: {
         // Rank the distinct parent folders once, then sort by rank.
         std::vector<uint32_t> parents;

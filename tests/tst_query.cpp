@@ -3,6 +3,7 @@
 // Query parser and matcher on a synthetic index (no disk access).
 #include "testutil.h"
 
+#include "core/filetype.h"
 #include "core/scanner.h"
 
 #include <QElapsedTimer>
@@ -172,6 +173,79 @@ private Q_SLOTS:
         QCOMPARE(names(*m_ix, r), QStringList({"Help.mp3", "a.mp3"}));
         r = find(m_ix, QStringLiteral("file:"), {}, SortKey::Type, false);
         QCOMPARE(names(*m_ix, r).first(), QStringLiteral("Report.docx"));
+    }
+
+    // View > Show Filter: the filter is ANDed with the whole query, whatever its switches.
+    void resultFilter()
+    {
+        auto sorted = [](QStringList l) {
+            l.sort(Qt::CaseInsensitive);
+            return l;
+        };
+        SearchOptions o;
+        o.filter = resultFilterQuery(QStringLiteral("folders"));
+        QCOMPARE(o.filter, QStringLiteral("folder:"));
+        QCOMPARE(sorted(names(*m_ix, find(m_ix, QString(), o))), QStringList({"Beatles", "Docs", "Music"}));
+        o.filter = resultFilterQuery(QStringLiteral("audio"));
+        QCOMPARE(sorted(names(*m_ix, find(m_ix, QString(), o))), QStringList({"a.mp3", "b.FLAC", "Help.mp3"}));
+        QCOMPARE(names(*m_ix, find(m_ix, QStringLiteral("help"), o)), QStringList({"Help.mp3"}));
+        // An OR in the query stays inside the filter: "mp3 | pdf" with Audio has no pdf.
+        QCOMPARE(sorted(names(*m_ix, find(m_ix, QStringLiteral("mp3 | pdf"), o))), QStringList({"a.mp3", "Help.mp3"}));
+        // Regex mode: the filter is still a filter, not part of the regex.
+        o.regex = true;
+        o.filter = resultFilterQuery(QStringLiteral("documents"));
+        QCOMPARE(names(*m_ix, find(m_ix, QStringLiteral("\\d{4}"), o)), QStringList({"report-2024.pdf"}));
+        o = {};
+        o.filter = resultFilterQuery(QStringLiteral("pictures"));
+        QCOMPARE(find(m_ix, QString(), o).ids.size(), size_t(0));
+        // Every built-in filter parses; "all" and unknown ids filter nothing.
+        for (const ResultFilter &f : resultFilters()) {
+            QString err;
+            SearchOptions fo;
+            fo.filter = f.query;
+            find(m_ix, QString(), fo, SortKey::Name, false, &err);
+            QVERIFY2(err.isEmpty(), qPrintable(f.id + QStringLiteral(": ") + err));
+        }
+        QVERIFY(resultFilterQuery(QStringLiteral("all")).isEmpty());
+        QVERIFY(resultFilterQuery(QStringLiteral("no-such-filter")).isEmpty());
+        QCOMPARE(resultFilters().size(), size_t(9));
+    }
+
+    // Type column (names from the shell on Windows, Qt's MIME database elsewhere);
+    // sorting by it puts folders first.
+    void fileTypes()
+    {
+        const QString folder = fileTypeName("", true);
+        QVERIFY(!folder.isEmpty());
+        QCOMPARE(fileTypeName("mp3", true), folder); // a folder's "extension" does not matter
+        QVERIFY(!fileTypeName("", false).isEmpty());
+        const QString unknown = fileTypeName("zzqq", false);
+        QVERIFY2(unknown.compare(QLatin1String("ZZQQ file"), Qt::CaseInsensitive) == 0, qPrintable(unknown));
+        const QString mp3 = fileTypeName("mp3", false);
+        QVERIFY(!mp3.isEmpty());
+#ifndef _WIN32
+        QVERIFY2(mp3 != QLatin1String("MP3 file"), qPrintable(mp3)); // Qt knows MP3
+#endif
+        QCOMPARE(fileTypeName("mp3", false), mp3); // cached
+        qInfo() << "type names:" << folder << fileTypeName("", false) << unknown << mp3 << fileTypeName("pdf", false)
+                << fileTypeName("mkv", false) << fileTypeName("docx", false) << fileTypeName("flac", false)
+                << fileTypeName("txt", false);
+
+        for (bool desc : {false, true}) {
+            const auto r = find(m_ix, QString(), {}, SortKey::Kind, desc);
+            QCOMPARE(r.ids.size(), size_t(12));
+            QStringList types;
+            for (uint32_t id : r.ids)
+                types << fileTypeName(m_ix->foldedExtension(id), m_ix->isDir(id));
+            // Folders first going up, last going down; type names in order in between.
+            const int firstFile = desc ? 0 : 3;
+            for (int k = 0; k < 3; ++k)
+                QCOMPARE(types.at(desc ? 9 + k : k), folder);
+            for (int k = firstFile + 1; k < firstFile + 9; ++k) {
+                const int c = types.at(k - 1).compare(types.at(k), Qt::CaseInsensitive);
+                QVERIFY2(desc ? c >= 0 : c <= 0, qPrintable(types.join(QLatin1String(" | "))));
+            }
+        }
     }
 
     void wildcardEdgeCases()

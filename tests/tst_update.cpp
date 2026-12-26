@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Update checks, checked downloads and the install helper, end to end with file:// URLs.
 #include "testutil.h"
+#include "releasenotes_sample.h"
 
+#include "core/query.h"
 #include "core/updater.h"
 
 #include <QCryptographicHash>
@@ -144,6 +146,50 @@ private Q_SLOTS:
         QVERIFY(!pickRelease(noSums, QStringLiteral("_linux_amd64.deb"), &info, &msg));
         QVERIFY(msg.contains(QStringLiteral("SHA256SUMS")));
         QVERIFY(!pickRelease("not json", QStringLiteral("_linux_amd64.deb"), &info, &msg));
+    }
+
+    // The update window's notes: alerts readable, the wide Downloads table replaced by the
+    // one file this copy installs, headings one level down, code blocks untouched.
+    void releaseNotes()
+    {
+        ReleaseInfo info;
+        info.version = QStringLiteral("1.0.2");
+        info.notes = QString::fromUtf8(kSampleReleaseNotes);
+        info.assetName = QStringLiteral("usearch_1.0.2_windows_x86_64_setup.exe");
+        info.assetSize = 25 * 1024 * 1024;
+        const QString md = prepareReleaseNotes(info, true);
+        qInfo().noquote() << "prepared notes:\n" << md;
+        const QStringList lines = md.split(QLatin1Char('\n'));
+        QVERIFY(!md.contains(QLatin1Char('\r')));
+        QCOMPARE(lines.first(), QStringLiteral("## Highlights"));
+        QVERIFY(lines.contains(QStringLiteral("### Mounted drives")));
+        QVERIFY(lines.contains(QStringLiteral("### Notes for C#"))); // "C#" is not a closing "#"
+        QVERIFY(md.contains(QStringLiteral("/media/<user>, /run/media/<user> and /mnt")));
+        // The table and the "which one?" alert under it are gone; one line says what is installed.
+        QVERIFY(!md.contains(QStringLiteral("|---|")));
+        QVERIFY(!md.contains(QStringLiteral("Not sure which one")));
+        QVERIFY(lines.contains(QStringLiteral("### Download")));
+        QVERIFY(md.contains(QStringLiteral("**Install now** downloads `usearch_1.0.2_windows_x86_64_setup.exe` (")));
+        QVERIFY(md.contains(formatSize(info.assetSize)));
+        // The section ends at GitHub's Full Changelog line; later alerts are converted.
+        QVERIFY(md.contains(QStringLiteral("**Full Changelog**: https://github.com/")));
+        QVERIFY(lines.contains(QStringLiteral("> **Warning:**")));
+        QVERIFY(!md.contains(QStringLiteral("[!WARNING]")));
+        // Inside the code block nothing changes.
+        const int fenceAt = int(lines.indexOf(QStringLiteral("```")));
+        QVERIFY(fenceAt > 0);
+        QCOMPARE(lines.mid(fenceAt, 5), QStringList({"```", "# not a heading", "> [!NOTE]", "## Downloads", "```"}));
+        QVERIFY(lines.last().startsWith(QStringLiteral("> Back up")));
+
+        // A copy that cannot install names its download for the release page instead.
+        const QString dev = prepareReleaseNotes(info, false);
+        QVERIFY(!dev.contains(QStringLiteral("**Install now**")));
+        QVERIFY(dev.contains(QStringLiteral("cannot install updates itself")));
+        info.assetName.clear();
+        QVERIFY(prepareReleaseNotes(info, false).contains(QStringLiteral("The downloads are on the release page.")));
+        // Notes without a Downloads section only lose the line ends and the heading level.
+        info.notes = QStringLiteral("# Fixes\n\n- One\n");
+        QCOMPARE(prepareReleaseNotes(info, true), QStringLiteral("## Fixes\n\n- One"));
     }
 
     void upToDateAndTampered()

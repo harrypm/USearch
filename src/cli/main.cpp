@@ -53,7 +53,7 @@ int main(int argc, char **argv)
     QCommandLineOption matchCase(QStringLiteral("case"), QStringLiteral("Match case."));
     QCommandLineOption matchPath(QStringLiteral("path"), QStringLiteral("Match against full paths."));
     QCommandLineOption regex(QStringLiteral("regex"), QStringLiteral("The query is a regular expression."));
-    QCommandLineOption sort(QStringLiteral("sort"), QStringLiteral("name, path, size, date or type."), QStringLiteral("key"), QStringLiteral("name"));
+    QCommandLineOption sort(QStringLiteral("sort"), QStringLiteral("name, path, size, date, type (extension) or kind (file type name)."), QStringLiteral("key"), QStringLiteral("name"));
     QCommandLineOption desc(QStringLiteral("desc"), QStringLiteral("Sort descending."));
     QCommandLineOption limit(QStringLiteral("limit"), QStringLiteral("Print at most N results."), QStringLiteral("N"), QStringLiteral("0"));
     QCommandLineOption count(QStringLiteral("count"), QStringLiteral("Print only the number of results."));
@@ -213,8 +213,10 @@ int main(int argc, char **argv)
         k = SortKey::Size;
     else if (key == QLatin1String("date") || key == QLatin1String("modified"))
         k = SortKey::Modified;
-    else if (key == QLatin1String("type"))
+    else if (key == QLatin1String("type") || key == QLatin1String("ext"))
         k = SortKey::Type;
+    else if (key == QLatin1String("kind"))
+        k = SortKey::Kind;
 
     SearchOptions opt;
     opt.matchCase = p.isSet(matchCase);

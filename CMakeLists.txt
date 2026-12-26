@@ -39,6 +39,7 @@ set(CORE_SOURCES
   src/core/duplicates.cpp
   src/core/fileops.cpp
   src/core/updater.cpp
+  src/core/filetype.cpp
   third_party/monocypher/monocypher.c
 )
 if(WIN32)
@@ -69,8 +70,8 @@ if(USEARCH_PREFER_XCB)
 endif()
 if(WIN32)
   target_compile_definitions(usearch_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
-  # bcrypt: AES-256 for the encrypted index (Windows CNG)
-  target_link_libraries(usearch_core PUBLIC advapi32 bcrypt)
+  # bcrypt: AES-256 for the encrypted index (Windows CNG); shell32 + ole32: file type names
+  target_link_libraries(usearch_core PUBLIC advapi32 bcrypt shell32 ole32)
 elseif(APPLE)
   # AES-256 comes from CommonCrypto, part of the system library
   target_link_libraries(usearch_core PUBLIC "-framework CoreServices")
@@ -103,6 +104,7 @@ add_executable(usearch WIN32 MACOSX_BUNDLE
   src/gui/elevate.cpp
   src/gui/securitydialogs.cpp
   src/gui/openwith.cpp
+  src/gui/updatedialog.cpp
 )
 target_link_libraries(usearch PRIVATE usearch_core Qt6::Widgets)
 qt_add_resources(usearch "usearch_icons" PREFIX "/" BASE assets FILES

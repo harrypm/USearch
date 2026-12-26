@@ -684,19 +684,77 @@ std::shared_ptr<const Query> Query::parse(const QString &text, const SearchOptio
     if (opt.regex) {
         Flags f{opt.matchCase, opt.matchPath, true};
         q->m_root = text.isEmpty() ? make(QueryNode::True) : textTerm(text, f, error);
-        return q;
+    } else {
+        const QString rest = takeQueryWideTerms(text, &q->m_dupe, &q->m_pinnedOnly, error);
+        Parser p(tokenize(rest), opt, error);
+        NodePtr root = p.parseOr();
+        // Stray ")" etc.: keep parsing the rest as more AND terms.
+        while (p.pos < p.toks.size()) {
+            ++p.pos;
+            if (p.pos < p.toks.size())
+                root = andOf(std::move(root), p.parseOr());
+        }
+        q->m_root = std::move(root);
     }
-    const QString rest = takeQueryWideTerms(text, &q->m_dupe, &q->m_pinnedOnly, error);
-    Parser p(tokenize(rest), opt, error);
-    NodePtr root = p.parseOr();
-    // Stray ")" etc.: keep parsing the rest as more AND terms.
-    while (p.pos < p.toks.size()) {
-        ++p.pos;
-        if (p.pos < p.toks.size())
-            root = andOf(std::move(root), p.parseOr());
+    // The result filter has its own syntax: the query's case / path / regex switches
+    // do not change what "ext:mp3;flac" or "folder:" means.
+    if (!opt.filter.trimmed().isEmpty()) {
+        QString filterError;
+        Parser fp(tokenize(opt.filter), SearchOptions{}, &filterError);
+        NodePtr filter = fp.parseOr();
+        if (!filterError.isEmpty()) {
+            if (error && error->isEmpty())
+                *error = filterError;
+        } else if (filter->kind != QueryNode::True) {
+            q->m_root = q->m_root->kind == QueryNode::True ? std::move(filter)
+                                                           : andOf(std::move(filter), std::move(q->m_root));
+        }
     }
-    q->m_root = std::move(root);
     return q;
+}
+
+const std::vector<ResultFilter> &resultFilters()
+{
+    // FSearch's default filters (src/fsearch_filter.c), lower case only: ext: ignores case.
+    // Applications also covers Windows programs, AppImages and macOS .app bundles (bundles
+    // are folders, which ext: never matches, hence folder:*.app). Archives add
+    // the xz / zstd family; Videos drop FSearch's "rpm" (a Linux package, not a video).
+    static const std::vector<ResultFilter> filters = {
+        {QStringLiteral("all"), QStringLiteral("All"), QString()},
+        {QStringLiteral("folders"), QStringLiteral("Folders"), QStringLiteral("folder:")},
+        {QStringLiteral("files"), QStringLiteral("Files"), QStringLiteral("file:")},
+        {QStringLiteral("applications"), QStringLiteral("Applications"),
+         QStringLiteral("ext:desktop;exe;msi;lnk;appimage;apk | folder:*.app")},
+        {QStringLiteral("archives"), QStringLiteral("Archives"),
+         QStringLiteral("ext:7z;ace;arj;bz2;cab;gz;gzip;jar;r00;r01;r02;r03;r04;r05;r06;r07;r08;r09;r10;r11;r12;"
+                        "r13;r14;r15;r16;r17;r18;r19;r20;r21;r22;r23;r24;r25;r26;r27;r28;r29;rar;tar;tgz;z;zip;"
+                        "xz;txz;zst;tzst;lz;lzma;lz4;tbz2")},
+        {QStringLiteral("audio"), QStringLiteral("Audio"),
+         QStringLiteral("ext:aac;ac3;aif;aifc;aiff;au;cda;dts;fla;flac;it;m1a;m2a;m3u;m4a;mid;midi;mka;mod;mp2;mp3;"
+                        "mpa;ogg;opus;ra;rmi;spc;snd;umx;voc;wav;wma;xm")},
+        {QStringLiteral("documents"), QStringLiteral("Documents"),
+         QStringLiteral("ext:c;chm;cpp;csv;cxx;doc;docm;docx;dot;dotm;dotx;h;hpp;htm;html;hxx;ini;java;lua;mht;"
+                        "mhtml;ods;odt;odp;pdf;potx;potm;ppam;ppsm;ppsx;pps;ppt;pptm;pptx;rtf;sldm;sldx;thmx;txt;"
+                        "vsd;vsdx;wpd;wps;wri;xlam;xls;xlsb;xlsm;xlsx;xltm;xltx;xml;md;epub")},
+        {QStringLiteral("pictures"), QStringLiteral("Pictures"),
+         QStringLiteral("ext:ani;bmp;gif;ico;jpe;jpeg;jpg;pcx;png;psd;tga;tif;tiff;webp;svg;avif;nef;dds;exr;hdr;"
+                        "wmf;heic;heif;jxl")},
+        {QStringLiteral("videos"), QStringLiteral("Videos"),
+         QStringLiteral("ext:3g2;3gp;3gp2;3gpp;amr;amv;asf;avi;bdmv;bik;d2v;divx;drc;dsa;dsm;dss;dsv;evo;f4v;flc;"
+                        "fli;flic;flv;hdmov;ifo;ivf;m1v;m2p;m2t;m2ts;m2v;m4b;m4p;m4v;mkv;mp2v;mp4;mp4v;mpe;mpeg;"
+                        "mpg;mpls;mpv2;mpv4;mov;mts;ogm;ogv;pss;pva;qt;ram;ratdvd;rm;rmm;rmvb;roq;smil;smk;swf;"
+                        "tp;tpr;ts;vob;vp6;webm;wm;wmp;wmv")},
+    };
+    return filters;
+}
+
+QString resultFilterQuery(const QString &id)
+{
+    for (const ResultFilter &f : resultFilters()) {
+        if (f.id == id)
+            return f.query;
+    }
+    return {};
 }
 
 bool Query::matchesEverything() const

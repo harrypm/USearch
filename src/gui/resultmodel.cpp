@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "resultmodel.h"
 
+#include "core/filetype.h"
+
 #include <QDateTime>
 #include <QFont>
 #include <QColor>
@@ -105,6 +107,19 @@ QVariant ResultModel::data(const QModelIndex &index, int role) const
             return q(ix.name(id));
         case PathCol:
             return QString::fromStdString(ix.parentPath(id));
+        case TypeCol:
+            return fileTypeName(ix.foldedExtension(id), ix.isDir(id));
+        case ExtCol: {
+            // As written in the name (the folded one is lower case); same rules as
+            // Index::foldedExtension: none for folders, ".bashrc" or "name.".
+            if (ix.isDir(id))
+                return QString();
+            const std::string_view n = ix.name(id);
+            const size_t dot = n.rfind('.');
+            if (dot == std::string_view::npos || dot == 0 || dot + 1 == n.size())
+                return QString();
+            return q(n.substr(dot + 1));
+        }
         case SizeCol:
             return formatSize(e.size);
         case ModifiedCol:
@@ -156,6 +171,10 @@ QVariant ResultModel::headerData(int section, Qt::Orientation o, int role) const
         return tr("Name");
     case PathCol:
         return tr("Path");
+    case TypeCol:
+        return tr("Type");
+    case ExtCol:
+        return tr("Extension");
     case SizeCol:
         return tr("Size");
     case ModifiedCol:
@@ -191,12 +210,38 @@ QMimeData *ResultModel::mimeData(const QModelIndexList &indexes) const
     return m;
 }
 
+SortKey ResultModel::sortKeyForColumn(int column)
+{
+    switch (column) {
+    case PathCol:
+        return SortKey::Path;
+    case TypeCol:
+        return SortKey::Kind;
+    case ExtCol:
+        return SortKey::Type;
+    case SizeCol:
+        return SortKey::Size;
+    case ModifiedCol:
+        return SortKey::Modified;
+    default:
+        return SortKey::Name;
+    }
+}
+
+int ResultModel::columnForSortKey(SortKey key)
+{
+    for (int c = 0; c < ColumnCount; ++c) {
+        if (sortKeyForColumn(c) == key)
+            return c;
+    }
+    return NameCol;
+}
+
 void ResultModel::sort(int column, Qt::SortOrder order)
 {
-    static const SortKey keys[] = {SortKey::Name, SortKey::Path, SortKey::Size, SortKey::Modified};
     if (column < 0 || column >= ColumnCount)
         return;
-    m_key = keys[column];
+    m_key = sortKeyForColumn(column);
     m_desc = order == Qt::DescendingOrder;
     emit sortRequested(m_key, m_desc);
 }

@@ -20,6 +20,7 @@
 // USEARCH_UPDATE_URL (environment) overrides the source; file:// works (tests).
 #pragma once
 
+#include <QDateTime>
 #include <QObject>
 #include <QString>
 #include <QUrl>
@@ -52,6 +53,7 @@ struct ReleaseInfo {
     QString version;  // e.g. 1.0.1
     QString title;
     QString notes;    // markdown
+    QDateTime published; // when the release was published (UTC), invalid if not given
     QUrl page;
     QString assetName;
     QUrl assetUrl;
@@ -79,6 +81,15 @@ QString expectedSha256(const QByteArray &sums, const QString &assetName);
 // Picks the newest published release from a list (or single) release JSON and
 // this copy's asset. False with a message when nothing usable is there.
 bool pickRelease(const QByteArray &json, const QString &assetSuffix, ReleaseInfo *info, QString *message);
+// The release notes as the update window shows them (markdown):
+//  - headings go down one level, so "# Highlights" is not bigger than the window's own title
+//  - GitHub alerts ("> [!NOTE]") become quotes starting with a bold "Note:"
+//  - the "## Downloads" section (a table of every package, too wide for the window) becomes
+//    one line naming the file this copy installs (canInstall) or would need, and its size
+//  - fenced code blocks are left as they are
+// Render the result with QTextDocument::MarkdownNoHTML: release notes are plain text, and
+// as HTML, "/media/<user>" would open a tag that swallows the rest of the notes.
+QString prepareReleaseNotes(const ReleaseInfo &info, bool canInstall);
 
 class Updater : public QObject {
     Q_OBJECT
@@ -94,6 +105,7 @@ public:
     void setSkippedVersion(const QString &v);
 
     bool isBusy() const { return m_reply != nullptr; }
+    bool isDownloading() const { return m_downloading; } // busy with download(), not check()
     bool isReady() const { return m_ready; }
     ReleaseInfo readyRelease() const { return m_info; }
     QString downloadedFile() const { return m_assetPath; }
@@ -125,6 +137,7 @@ private:
     ReleaseInfo m_info;
     QString m_assetPath;
     bool m_ready = false;
+    bool m_downloading = false;
 };
 
 } // namespace us

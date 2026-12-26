@@ -11,6 +11,7 @@
 //   path:  nopath:  case:  nocase:  regex:  exact:  parent:<folder>
 //   dupe:  dupe:name  dupe:size   only entries that have duplicates (default: same name and size)
 //   pinned:                       only pinned entries
+// A result filter (SearchOptions::filter, see resultFilters()) is ANDed with the query.
 #pragma once
 
 #include "index.h"
@@ -19,6 +20,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace us {
 
@@ -26,7 +28,21 @@ struct SearchOptions {
     bool matchCase = false;
     bool matchPath = false;
     bool regex = false; // the whole query is one regular expression
+    // Result filter (View > Show Filter), e.g. "ext:mp3;flac" or "folder:". Parsed on its
+    // own with the normal syntax and ANDed with the query, so it also works in regex mode.
+    QString filter;
 };
+
+// The result filters of the filter drop-down, as in FSearch: All, Folders, Files,
+// Applications, Archives, Audio, Documents, Pictures, Videos.
+struct ResultFilter {
+    QString id;    // stable key for the settings, e.g. "audio"
+    QString name;  // English name (the GUI translates it)
+    QString query; // empty for "all"
+};
+const std::vector<ResultFilter> &resultFilters();
+// The query of a filter id ("" for "all" or an unknown id).
+QString resultFilterQuery(const QString &id);
 
 // Per-thread scratch space for matching.
 struct MatchScratch {

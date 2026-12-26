@@ -11,11 +11,14 @@
 #include "securitydialogs.h"
 #include "settingsdialog.h"
 #include "theme.h"
+#include "updatedialog.h"
 
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
+#include <QSignalBlocker>
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
@@ -83,9 +86,23 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
                                "Indexing is not affected."));
     // Drives come and go: the list is made again each time it opens.
     connect(m_locMenu, &QMenu::aboutToShow, this, &MainWindow::rebuildLocationMenu);
+    // View > Show Search Button: runs the search again (results are live, so this is
+    // only needed after the files changed on a drive that is not watched).
+    m_searchButton = new QPushButton(tr("Search"), central);
+    m_searchButton->setToolTip(tr("Search again"));
+    m_searchButton->setAutoDefault(false);
+    connect(m_searchButton, &QPushButton::clicked, this, &MainWindow::search);
+    // View > Show Filter: only folders, files, audio, pictures... (FSearch's filters).
+    m_filterBox = new QComboBox(central);
+    m_filterBox->setToolTip(tr("Show only this kind of result"));
+    for (const ResultFilter &f : resultFilters())
+        m_filterBox->addItem(QCoreApplication::translate("ResultFilter", f.name.toUtf8().constData()), f.id);
+    m_filterBox->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     auto *searchRow = new QHBoxLayout;
     searchRow->setSpacing(4);
     searchRow->addWidget(m_edit, 1);
+    searchRow->addWidget(m_searchButton);
+    searchRow->addWidget(m_filterBox);
     searchRow->addWidget(m_locButton);
     v->addLayout(searchRow);
 
@@ -102,13 +119,22 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     m_view->setContextMenuPolicy(Qt::CustomContextMenu);
     m_view->verticalHeader()->hide();
     m_view->verticalHeader()->setDefaultSectionSize(fontMetrics().height() + 6);
-    m_view->horizontalHeader()->setSortIndicator(ResultModel::NameCol, Qt::AscendingOrder);
-    m_view->horizontalHeader()->setStretchLastSection(false);
-    m_view->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    QHeaderView *header = m_view->horizontalHeader();
+    header->setSortIndicator(ResultModel::NameCol, Qt::AscendingOrder);
+    header->setStretchLastSection(false);
+    header->setSectionResizeMode(QHeaderView::Interactive);
+    header->setMinimumSectionSize(40);
     m_view->setColumnWidth(ResultModel::NameCol, 300);
     m_view->setColumnWidth(ResultModel::PathCol, 420);
+    m_view->setColumnWidth(ResultModel::TypeCol, 150);
+    m_view->setColumnWidth(ResultModel::ExtCol, 80);
     m_view->setColumnWidth(ResultModel::SizeCol, 100);
     m_view->setColumnWidth(ResultModel::ModifiedCol, 150);
+    // As FSearch: Type is off until turned on (View > Columns, or right-click the header).
+    header->setSectionHidden(ResultModel::TypeCol, true);
+    header->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(header, &QHeaderView::customContextMenuRequested, this,
+            [this, header](const QPoint &pos) { showColumnMenu(header->mapToGlobal(pos)); });
     m_view->installEventFilter(this);
     m_view->viewport()->installEventFilter(this); // mouse release: apply a held result
     v->addWidget(m_view, 1);
@@ -240,9 +266,37 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
         });
     }
 
+    view->addSeparator();
+    m_showStatusBar = view->addAction(tr("Show Status &Bar"));
+    m_showFilter = view->addAction(tr("Show &Filter"));
+    m_showSearchButton = view->addAction(tr("Show Search B&utton"));
+    for (QAction *a : {m_showStatusBar, m_showFilter, m_showSearchButton})
+        a->setCheckable(true);
+    connect(m_showStatusBar, &QAction::toggled, statusBar(), &QWidget::setVisible);
+    connect(m_showFilter, &QAction::toggled, this, [this](bool on) {
+        m_filterBox->setVisible(on);
+        if (!on && resultFilter() != QLatin1String("all"))
+            setResultFilter(QStringLiteral("all")); // a hidden filter must not hide results
+    });
+    connect(m_showSearchButton, &QAction::toggled, m_searchButton, &QWidget::setVisible);
+    m_columnMenu = view->addMenu(tr("&Columns"));
+    for (int c = ResultModel::PathCol; c < ResultModel::ColumnCount; ++c) {
+        // Name is always shown.
+        QAction *a = m_columnMenu->addAction(m_model->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString());
+        a->setCheckable(true);
+        a->setData(c);
+        connect(a, &QAction::toggled, this, [this, c](bool on) {
+            m_view->horizontalHeader()->setSectionHidden(c, !on);
+            updateStretchColumn();
+        });
+    }
+    connect(m_filterBox, &QComboBox::currentIndexChanged, this, &MainWindow::search);
+
     QMenu *help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("Search &syntax"), this, &MainWindow::showSyntax)->setShortcut(QKeySequence::HelpContents);
     help->addAction(tr("Check for &updates…"), this, [this] { checkForUpdates(true); });
+    m_updateAction = help->addAction(QString(), m_updateButton, &QToolButton::click);
+    m_updateAction->setVisible(false);
     help->addAction(tr("&About USearch"), this, &MainWindow::showAbout);
 
     connect(m_edit, &QLineEdit::textChanged, this, &MainWindow::search);
@@ -254,10 +308,29 @@ MainWindow::MainWindow(IndexManager *manager, QWidget *parent)
     connect(m_view, &QTableView::customContextMenuRequested, this, &MainWindow::contextMenu);
 
     restoreGeometry(s.value(QStringLiteral("window/geometry")).toByteArray());
-    m_view->horizontalHeader()->restoreState(s.value(QStringLiteral("window/header")).toByteArray());
-    const int sortCol = m_view->horizontalHeader()->sortIndicatorSection();
-    m_model->setSort(SortKey(sortCol >= 0 && sortCol < ResultModel::ColumnCount ? sortCol : 0),
-                     m_view->horizontalHeader()->sortIndicatorOrder() == Qt::DescendingOrder);
+    // header2: the Type and Extension columns were added (1.0.3); an older state has fewer
+    // columns, so it is not restored (window/header is dropped when the window closes).
+    header->restoreState(s.value(QStringLiteral("window/header2")).toByteArray());
+    const int sortCol = header->sortIndicatorSection();
+    m_model->setSort(ResultModel::sortKeyForColumn(sortCol >= 0 && sortCol < ResultModel::ColumnCount ? sortCol : 0),
+                     header->sortIndicatorOrder() == Qt::DescendingOrder);
+    header->setSectionHidden(ResultModel::NameCol, false);
+    for (QAction *a : m_columnMenu->actions()) {
+        const QSignalBlocker block(a);
+        a->setChecked(!header->isSectionHidden(a->data().toInt()));
+    }
+    updateStretchColumn();
+    m_showStatusBar->setChecked(s.value(QStringLiteral("view/statusBar"), true).toBool());
+    m_showFilter->setChecked(s.value(QStringLiteral("view/filter"), true).toBool());
+    m_showSearchButton->setChecked(s.value(QStringLiteral("view/searchButton"), false).toBool());
+    statusBar()->setVisible(m_showStatusBar->isChecked());
+    m_filterBox->setVisible(m_showFilter->isChecked());
+    m_searchButton->setVisible(m_showSearchButton->isChecked());
+    if (m_showFilter->isChecked()) {
+        const QSignalBlocker block(m_filterBox); // search() runs once, at the end
+        const int i = m_filterBox->findData(s.value(QStringLiteral("search/filter"), QStringLiteral("all")));
+        m_filterBox->setCurrentIndex(i >= 0 ? i : 0);
+    }
     if (!s.contains(QStringLiteral("window/geometry"))) {
         // First start: in the middle of the main (primary) monitor.
         QSize size(1100, 700);
@@ -328,7 +401,7 @@ void MainWindow::onUpdateChecked(bool ok, bool available, const ReleaseInfo &inf
     m_available = info;
     m_updateButton->setText(tr("⬆ USearch %1 is available").arg(info.version));
     m_updateButton->setToolTip(tr("Click to see what is new and install it"));
-    m_updateButton->setVisible(true);
+    setUpdateAvailable(true);
     if (UpdateSettings::load().autoInstall && m_updater->package().canInstall() && !userAsked) {
         // Always install automatically: download in the background, install when USearch closes.
         connect(m_updater, &Updater::downloadFinished, this, [this](bool done, const QString &msg) {
@@ -340,6 +413,7 @@ void MainWindow::onUpdateChecked(bool ok, bool available, const ReleaseInfo &inf
             m_installOnClose = true;
             m_updateButton->setText(tr("⬆ USearch %1 is ready: restart to update").arg(m_available.version));
             m_updateButton->setToolTip(tr("It installs when USearch closes; click to restart now"));
+            setUpdateAvailable(true);
         });
         m_updater->download(info);
         return;
@@ -350,46 +424,87 @@ void MainWindow::onUpdateChecked(bool ok, bool available, const ReleaseInfo &inf
 
 void MainWindow::showUpdateDialog(const ReleaseInfo &info)
 {
-    QDialog d(this);
-    d.setWindowTitle(tr("USearch %1").arg(info.version));
-    auto *v = new QVBoxLayout(&d);
-    auto *head = new QLabel(tr("<b>USearch %1 is available.</b> This copy is %2 (%3).")
-                                .arg(info.version.toHtmlEscaped(), currentVersion(),
-                                     m_updater->package().describe().toHtmlEscaped()),
-                            &d);
-    head->setWordWrap(true);
-    v->addWidget(head);
-    auto *notes = new QTextBrowser(&d);
-    notes->setOpenExternalLinks(true);
-    notes->setMarkdown(info.notes.isEmpty() ? tr("No release notes.") : info.notes);
-    v->addWidget(notes, 1);
-    auto *bb = new QDialogButtonBox(&d);
-    QPushButton *install = nullptr;
-    if (m_updater->package().canInstall())
-        install = bb->addButton(tr("Install now"), QDialogButtonBox::AcceptRole);
-    QPushButton *page = bb->addButton(tr("Open release page"), QDialogButtonBox::ActionRole);
-    QPushButton *skip = bb->addButton(tr("Skip this version"), QDialogButtonBox::DestructiveRole);
-    bb->addButton(tr("Later"), QDialogButtonBox::RejectRole);
-    v->addWidget(bb);
-    QAbstractButton *clicked = nullptr;
-    connect(bb, &QDialogButtonBox::clicked, &d, [&](QAbstractButton *b) {
-        clicked = b;
-        d.accept();
-    });
-    d.resize(620, 460);
+    const PackageKind pkg = m_updater->package();
+    UpdateDialog d(info, QStringLiteral("USearch"), currentVersion(), pkg.describe(), pkg.canInstall(), this);
     d.exec();
-    if (clicked && clicked == install) {
+    switch (d.choice()) {
+    case UpdateDialog::Install:
         downloadAndInstallNow(info);
-    } else if (clicked == page) {
+        break;
+    case UpdateDialog::OpenPage:
         QDesktopServices::openUrl(info.page);
-    } else if (clicked == skip) {
+        break;
+    case UpdateDialog::Skip:
         m_updater->setSkippedVersion(info.version);
-        m_updateButton->setVisible(false);
+        setUpdateAvailable(false);
+        break;
+    case UpdateDialog::Later:
+        break;
     }
+}
+
+QString MainWindow::resultFilter() const
+{
+    const QString id = m_filterBox->currentData().toString();
+    return id.isEmpty() ? QStringLiteral("all") : id;
+}
+
+void MainWindow::setResultFilter(const QString &id)
+{
+    const int i = m_filterBox->findData(id);
+    m_filterBox->setCurrentIndex(i >= 0 ? i : 0); // runs the search when it changes
+}
+
+QAction *MainWindow::columnAction(int column) const
+{
+    for (QAction *a : m_columnMenu->actions()) {
+        if (a->data().toInt() == column)
+            return a;
+    }
+    return nullptr;
+}
+
+void MainWindow::showColumnMenu(const QPoint &globalPos)
+{
+    holdResults(true);
+    m_columnMenu->exec(globalPos);
+    holdResults(false);
+}
+
+void MainWindow::updateStretchColumn()
+{
+    QHeaderView *h = m_view->horizontalHeader();
+    const int stretch = h->isSectionHidden(ResultModel::PathCol) ? ResultModel::NameCol : ResultModel::PathCol;
+    for (int c = 0; c < ResultModel::ColumnCount; ++c) {
+        if (c == stretch) {
+            h->setSectionResizeMode(c, QHeaderView::Stretch);
+            continue;
+        }
+        if (h->sectionResizeMode(c) == QHeaderView::Stretch) {
+            // Leaving stretch mode keeps the stretched width; give it a sensible one.
+            h->setSectionResizeMode(c, QHeaderView::Interactive);
+            h->resizeSection(c, c == ResultModel::NameCol ? 300 : 420);
+        }
+    }
+}
+
+void MainWindow::setUpdateAvailable(bool on)
+{
+    m_updateButton->setVisible(on);
+    // The status bar can be hidden (View > Show Status Bar): the Help menu always has it.
+    m_updateAction->setVisible(on);
+    if (on)
+        m_updateAction->setText(m_updateButton->text());
 }
 
 void MainWindow::downloadAndInstallNow(const ReleaseInfo &info)
 {
+    if (m_updater->isReady() && m_updater->readyRelease().version == info.version) {
+        installAndQuit(true); // already downloaded and checked in the background
+        return;
+    }
+    if (m_updater->isBusy() && !m_updater->isDownloading())
+        m_updater->cancel(); // a check is running: it would never send downloadFinished
     QProgressDialog dlg(tr("Downloading USearch %1…").arg(info.version), tr("Cancel"), 0, 1000, this);
     dlg.setWindowTitle(tr("Update"));
     dlg.setWindowModality(Qt::WindowModal);
@@ -451,7 +566,12 @@ void MainWindow::closeEvent(QCloseEvent *e)
     }
     QSettings s;
     s.setValue(QStringLiteral("window/geometry"), saveGeometry());
-    s.setValue(QStringLiteral("window/header"), m_view->horizontalHeader()->saveState());
+    s.setValue(QStringLiteral("window/header2"), m_view->horizontalHeader()->saveState());
+    s.remove(QStringLiteral("window/header")); // the state from before the Type / Extension columns
+    s.setValue(QStringLiteral("view/statusBar"), m_showStatusBar->isChecked());
+    s.setValue(QStringLiteral("view/filter"), m_showFilter->isChecked());
+    s.setValue(QStringLiteral("view/searchButton"), m_showSearchButton->isChecked());
+    s.setValue(QStringLiteral("search/filter"), resultFilter());
     s.setValue(QStringLiteral("search/case"), m_case->isChecked());
     s.setValue(QStringLiteral("search/path"), m_path->isChecked());
     s.setValue(QStringLiteral("search/regex"), m_regex->isChecked());
@@ -606,8 +726,9 @@ void MainWindow::search()
     o.matchCase = m_case->isChecked();
     o.matchPath = m_path->isChecked();
     o.regex = m_regex->isChecked();
+    o.filter = resultFilterQuery(resultFilter());
     m_submittedFilter = m_edit->text() + QChar(0x1f) + QString::number(o.matchCase) + QString::number(o.matchPath)
-        + QString::number(o.regex);
+        + QString::number(o.regex) + QChar(0x1f) + resultFilter();
     m_submittedQuery = m_submittedFilter + QChar(0x1f) + QString::number(int(m_model->sortKey()))
         + QString::number(int(m_model->sortDescending()));
     m_lastSubmitted = m_search->submit(m_edit->text(), o, m_model->sortKey(), m_model->sortDescending());

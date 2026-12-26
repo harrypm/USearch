@@ -12,7 +12,9 @@
 
 namespace us {
 
-enum class SortKey { Name = 0, Path = 1, Size = 2, Modified = 3, Type = 4 };
+// Type: folders first, then by extension. Kind: folders first, then by file type name
+// ("MP3 audio", see filetype.h), then by extension.
+enum class SortKey { Name = 0, Path = 1, Size = 2, Modified = 3, Type = 4, Kind = 5 };
 
 struct SearchResult {
     IndexPtr index;             // the snapshot the ids refer to; keeps it alive

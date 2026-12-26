@@ -19,15 +19,17 @@ ctest --test-dir build --output-on-failure
 ## Tests
 | Suite | Covers |
 |---|---|
-| `tst_query` | query parser and matcher, sorting, a 1 million entry index |
+| `tst_query` | query parser and matcher, result filters, file type names, sorting, a 1 million entry index |
 | `tst_scanner` | folder walk, excludes, live update = full scan (also 24 rounds of random changes, compared with a full scan after each), per-drive partial index, index file (read in place, saved over while in use, older format) |
 | `tst_manager` | searching while a scan runs, live updates, saved index, first scan shown drive by drive, memory limit, search in chosen locations, search in one drive inside a location, a location inside another indexed once |
 | `tst_mounts` | Linux: a drive mounted and unmounted inside an indexed folder appears and disappears live (mounts a tmpfs in its own user and mount namespace; skipped where those are not allowed) |
 | `tst_ntfs` | master file table read = folder walk (runs only in an elevated shell) |
 | `tst_crypto` | Argon2id test vector (RFC 9106), AES-256-CTR test vectors (NIST SP 800-38A), both ciphers: encryption, tampering, key strength presets, privacy modes |
 | `tst_dupes` | `dupe:` grouping, content check, pins |
-| `tst_update` | versions, release picking, SHA256 refusal, the install helper end to end (portable zip / AppImage / .app) |
-| `tst_gui` | the window: typing, sorting, live updates, pins, duplicates, settings tabs, themes, a group selection kept through live updates and sorting, Delete / Shift+Delete (asks first, Bin or for good, refuses drive roots, locations and mount points) |
+| `tst_update` | versions, release picking, SHA256 refusal, release notes for the update window, the install helper end to end (portable zip / AppImage / .app) |
+| `tst_gui` | the window: typing, sorting, live updates, pins, duplicates, settings tabs, themes, a group selection kept through live updates and sorting, Delete / Shift+Delete (asks first, Bin or for good, refuses drive roots, locations and mount points), the update window (whole notes, opens at the top, buttons), the View menu (filter, columns, status bar, search button, list fills the window, all remembered) |
+
+`USEARCH_GRAB_DIR=<folder>` makes `tst_gui` save pictures of the update window and the first-open window there; with `USEARCH_NOTES_FILE=<release body .md>` it also shows real release notes in the update window (`update-dialog-real.png`). On Windows, run the tests from cmd or Windows PowerShell, or with `PSModulePath` unset: PowerShell 7 passes its module path on, and the install helper test's `powershell.exe Compress-Archive` then fails.
 
 CI (`.github/workflows/ci.yml`) runs them on Linux x86_64 and arm64 (Ubuntu 24.04, and Ubuntu 22.04 for the oldest Qt, 6.2), macOS and Windows (GitHub-hosted runners, and the local Forgejo runners with the same labels).
 
@@ -86,8 +88,10 @@ usearch --no-elevate --profile demo --root U:\ --search "dupe:" --screenshot-con
 | Mounted drives (Search in, Linux defaults), a location inside another one indexed once | `src/core/config.*`, `src/core/scanner.*` |
 | Background worker: load, scan, update, swap, save; memory limit (read the index in place from its file, compact live-update changes at each save) | `src/core/indexmanager.*` |
 | Index file: aligned sections read in place (memory-mapped), saved compacted, an older format copied once | `src/core/database.*` |
-| Query parser and matcher, parallel search and sort, pins, `dupe:` grouping | `src/core/query.*`, `src/core/search.*` |
+| Query parser and matcher, result filters (`SearchOptions::filter`, ANDed with the query), parallel search and sort, pins, `dupe:` grouping | `src/core/query.*`, `src/core/search.*` |
+| File type names for the Type column and its sort (Windows shell names, Qt's MIME database elsewhere), cached per extension | `src/core/filetype.*` |
 | Duplicate content check | `src/core/duplicates.*` |
 | Move to the Bin, delete for good, what is never deleted | `src/core/fileops.*` |
 | Encrypted index | `src/core/crypto.*`, `src/core/database.*` |
-| Update checks, checked downloads, install helper | `src/core/updater.*` |
+| Update checks, checked downloads, install helper, release notes cleaned up for the update window | `src/core/updater.*` |
+| The update window (notes as markdown without HTML, so `<user>` in a path stays text) | `src/gui/updatedialog.*` |

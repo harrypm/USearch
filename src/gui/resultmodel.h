@@ -12,7 +12,11 @@
 class ResultModel : public QAbstractTableModel {
     Q_OBJECT
 public:
-    enum Column { NameCol, PathCol, SizeCol, ModifiedCol, ColumnCount };
+    // Type is the file type name ("MP3 audio"), Ext the extension. The header state is
+    // saved under a versioned key (MainWindow), so changing this list needs a new key.
+    enum Column { NameCol, PathCol, TypeCol, ExtCol, SizeCol, ModifiedCol, ColumnCount };
+    static us::SortKey sortKeyForColumn(int column);
+    static int columnForSortKey(us::SortKey key);
 
     explicit ResultModel(QObject *parent = nullptr);
 

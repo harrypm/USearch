@@ -2,17 +2,28 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Main window smoke test (runs with QT_QPA_PLATFORM=offscreen in CI).
 #include "testutil.h"
+#include "releasenotes_sample.h"
 
 #include "core/fileops.h"
+#include "core/filetype.h"
 #include "core/indexmanager.h"
+#include "core/updater.h"
 #include "gui/mainwindow.h"
 #include "gui/openwith.h"
 #include "gui/resultmodel.h"
 #include "gui/securitydialogs.h"
 #include "gui/settingsdialog.h"
 #include "gui/theme.h"
+#include "gui/updatedialog.h"
 
+#include <QAction>
 #include <QApplication>
+#include <QHeaderView>
+#include <QScrollBar>
+#include <QSettings>
+#include <QStatusBar>
+#include <QTextBrowser>
+#include <QTextDocument>
 #include <QDir>
 #include <QFile>
 #include <QTextStream>
@@ -34,12 +45,232 @@ using namespace testutil;
 
 class TestGui : public QObject {
     Q_OBJECT
+    static void clearWindowSettings()
+    {
+        QSettings s;
+        for (const char *key : {"window/geometry", "window/header", "window/header2", "view", "search/filter"})
+            s.remove(QLatin1String(key));
+    }
+
 private Q_SLOTS:
     void initTestCase()
     {
         QStandardPaths::setTestModeEnabled(true);
         QApplication::setOrganizationName(QStringLiteral("USearchTest"));
         QApplication::setApplicationName(QStringLiteral("USearchTest"));
+    }
+
+    // Each test starts like a first run of the window (QSettings outlive the tests:
+    // on Windows they are in the registry).
+    void init() { clearWindowSettings(); }
+    void cleanup() { clearWindowSettings(); }
+
+    // The update window: notes with "<user>" in them come out whole, alerts and the
+    // Downloads table are cleaned up, Install now is the default, Esc is Later.
+    // USEARCH_GRAB_DIR=<folder> saves a picture of it (update-dialog.png) to look at.
+    void updateDialog()
+    {
+        ReleaseInfo info;
+        info.version = QStringLiteral("1.0.2");
+        info.notes = QString::fromUtf8(kSampleReleaseNotes);
+        info.assetName = QStringLiteral("usearch_1.0.2_windows_x86_64_setup.exe");
+        info.assetSize = 25 * 1024 * 1024;
+        info.page = QUrl(QStringLiteral("https://example.invalid/releases/v1.0.2"));
+        info.published = QDateTime::fromString(QStringLiteral("2026-12-24T12:00:00Z"), Qt::ISODate);
+        UpdateDialog d(info, QStringLiteral("USearch"), QStringLiteral("1.0.1"), QStringLiteral("Windows, installed"), true);
+        d.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&d));
+        const QString text = d.notesView()->toPlainText();
+        QVERIFY2(text.contains(QStringLiteral("/media/<user>, /run/media/<user> and /mnt")), qPrintable(text));
+        QVERIFY2(text.contains(QStringLiteral("Same index file as 1.0.1")), qPrintable(text)); // after "<user>"
+        QVERIFY(text.contains(QStringLiteral("Install now downloads usearch_1.0.2_windows_x86_64_setup.exe")));
+        QVERIFY(!text.contains(QStringLiteral("[!WARNING]"))); // ("[!NOTE]" stays in the sample's code block)
+        QVERIFY(!text.contains(QStringLiteral("Not sure which one")));
+        QVERIFY(!text.contains(QStringLiteral("Platform")));
+        QVERIFY(text.contains(QStringLiteral("Warning:")));
+        {
+            // Notes longer than the window open at the top, not at the end.
+            ReleaseInfo longer = info;
+            longer.notes = QString::fromUtf8(kSampleReleaseNotes).repeated(4);
+            UpdateDialog ld(longer, QStringLiteral("USearch"), QStringLiteral("1.0.1"), QStringLiteral("x"), true);
+            ld.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&ld));
+            QVERIFY(ld.notesView()->verticalScrollBar()->maximum() > 0);
+            QCOMPARE(ld.notesView()->verticalScrollBar()->value(), 0);
+        }
+        // For the record: the same notes read with HTML allowed (Qt's default).
+        QTextDocument withHtml;
+        withHtml.setMarkdown(prepareReleaseNotes(info, true));
+        qInfo() << "with HTML allowed, the text after <user> is"
+                << (withHtml.toPlainText().contains(QStringLiteral("Same index file")) ? "shown" : "lost");
+
+        QPushButton *install = nullptr, *skip = nullptr;
+        for (QPushButton *b : d.findChildren<QPushButton *>()) {
+            if (b->text() == QLatin1String("Install now"))
+                install = b;
+            else if (b->text() == QLatin1String("Skip this version"))
+                skip = b;
+        }
+        QVERIFY(install && skip);
+        QVERIFY(install->isDefault());
+        if (qEnvironmentVariableIsSet("USEARCH_GRAB_DIR")) {
+            const QString png = qEnvironmentVariable("USEARCH_GRAB_DIR") + QStringLiteral("/update-dialog.png");
+            QVERIFY(d.grab().save(png));
+            qInfo() << "saved" << png << d.size();
+            // USEARCH_NOTES_FILE=<release body .md>: the same window with real notes.
+            QFile real(qEnvironmentVariable("USEARCH_NOTES_FILE"));
+            if (real.open(QIODevice::ReadOnly)) {
+                ReleaseInfo r = info;
+                r.notes = QString::fromUtf8(real.readAll());
+                UpdateDialog rd(r, QStringLiteral("USearch"), QStringLiteral("1.0.1"), QStringLiteral("Windows, installed"), true);
+                rd.show();
+                QVERIFY(QTest::qWaitForWindowExposed(&rd));
+                QVERIFY(rd.grab().save(qEnvironmentVariable("USEARCH_GRAB_DIR") + QStringLiteral("/update-dialog-real.png")));
+                QFile txt(qEnvironmentVariable("USEARCH_GRAB_DIR") + QStringLiteral("/update-dialog-real.txt"));
+                QVERIFY(txt.open(QIODevice::WriteOnly));
+                txt.write(rd.notesView()->toPlainText().toUtf8());
+            }
+        }
+        QTest::keyClick(&d, Qt::Key_Escape);
+        QCOMPARE(d.choice(), UpdateDialog::Later);
+        QCOMPARE(d.result(), int(QDialog::Rejected));
+        d.show();
+        skip->click();
+        QCOMPARE(d.choice(), UpdateDialog::Skip);
+
+        // A copy that only checks: no Install now, the release page is the default.
+        UpdateDialog dev(info, QStringLiteral("USearch"), QStringLiteral("1.0.1"), QString(), false);
+        bool hasInstall = false;
+        for (QPushButton *b : dev.findChildren<QPushButton *>()) {
+            hasInstall |= b->text() == QLatin1String("Install now");
+            if (b->text() == QLatin1String("Open release page"))
+                QVERIFY(b->isDefault());
+        }
+        QVERIFY(!hasInstall);
+        QVERIFY(dev.notesView()->toPlainText().contains(QStringLiteral("cannot install updates itself")));
+    }
+
+    // View menu as in FSearch: filter drop-down, search button, status bar, columns; the
+    // list fills the window on first open; all of it comes back the next time.
+    void viewMenu()
+    {
+        QTemporaryDir tmp;
+        const QString root = tmp.path() + QStringLiteral("/view");
+        makeFile(root + QStringLiteral("/song.mp3"), 10);
+        makeFile(root + QStringLiteral("/picture.png"), 20);
+        makeFile(root + QStringLiteral("/sub/report.pdf"), 30);
+        IndexConfig c;
+        c.roots = {root};
+        c.useNtfsMft = false;
+        c.watch = false;
+        IndexManager m;
+        m.setDatabasePath(QString());
+        m.start(c, false);
+        QVERIFY(m.waitIdle(30000));
+
+        auto rowOf = [](ResultModel *model, const QString &name) {
+            for (int r = 0; r < model->rowCount(); ++r) {
+                if (model->name(r) == name)
+                    return r;
+            }
+            return -1;
+        };
+        {
+            MainWindow w(&m);
+            w.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&w));
+            ResultModel *model = w.model();
+            QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 4, 5000);
+            QVERIFY(w.filterBox()->isVisible());
+            QVERIFY(!w.searchButton()->isVisible());
+            QVERIFY(w.statusBar()->isVisible());
+
+            // First open: Path takes the width that is left, so nothing is empty on the right.
+            QHeaderView *h = w.resultView()->horizontalHeader();
+            QVERIFY(h->isSectionHidden(ResultModel::TypeCol));
+            QVERIFY(!h->isSectionHidden(ResultModel::ExtCol));
+            QCOMPARE(h->sectionResizeMode(ResultModel::PathCol), QHeaderView::Stretch);
+            auto shownWidth = [h] {
+                int total = 0;
+                for (int col = 0; col < ResultModel::ColumnCount; ++col)
+                    total += h->isSectionHidden(col) ? 0 : h->sectionSize(col);
+                return total;
+            };
+            QTRY_COMPARE_WITH_TIMEOUT(shownWidth(), w.resultView()->viewport()->width(), 2000);
+            if (qEnvironmentVariableIsSet("USEARCH_GRAB_DIR"))
+                QVERIFY(w.grab().save(qEnvironmentVariable("USEARCH_GRAB_DIR") + QStringLiteral("/first-open.png")));
+
+            // Filter drop-down.
+            w.setResultFilter(QStringLiteral("audio"));
+            QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 1, 5000);
+            QCOMPARE(model->name(0), QStringLiteral("song.mp3"));
+            w.setResultFilter(QStringLiteral("folders"));
+            QTRY_COMPARE_WITH_TIMEOUT(model->name(0), QStringLiteral("sub"), 5000);
+            QCOMPARE(model->rowCount(), 1);
+            QTest::keyClicks(w.searchEdit(), QStringLiteral("song"));
+            QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 0, 5000); // the filter and the query both apply
+            w.searchEdit()->clear();
+            // Hiding the filter shows everything again.
+            w.filterAction()->setChecked(false);
+            QVERIFY(!w.filterBox()->isVisible());
+            QCOMPARE(w.resultFilter(), QStringLiteral("all"));
+            QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 4, 5000);
+            w.filterAction()->setChecked(true);
+
+            // Type and Extension columns.
+            w.columnAction(ResultModel::TypeCol)->setChecked(true);
+            QVERIFY(!h->isSectionHidden(ResultModel::TypeCol));
+            const int song = rowOf(model, QStringLiteral("song.mp3"));
+            QVERIFY(song >= 0);
+            QCOMPARE(model->data(model->index(song, ResultModel::ExtCol), Qt::DisplayRole).toString(), QStringLiteral("mp3"));
+            QCOMPARE(model->data(model->index(song, ResultModel::TypeCol), Qt::DisplayRole).toString(),
+                     fileTypeName("mp3", false));
+            QCOMPARE(model->data(model->index(rowOf(model, QStringLiteral("sub")), ResultModel::TypeCol), Qt::DisplayRole)
+                         .toString(),
+                     fileTypeName("", true));
+            h->setSortIndicator(ResultModel::TypeCol, Qt::AscendingOrder); // as a header click
+            QTRY_COMPARE_WITH_TIMEOUT(model->name(0), QStringLiteral("sub"), 5000); // folders first
+            QCOMPARE(model->sortKey(), SortKey::Kind);
+            h->setSortIndicator(ResultModel::ExtCol, Qt::AscendingOrder);
+            QCOMPARE(model->sortKey(), SortKey::Type);
+
+            // Without Path, Name takes the spare width; with Path back, Path does again.
+            w.columnAction(ResultModel::PathCol)->setChecked(false);
+            QCOMPARE(h->sectionResizeMode(ResultModel::NameCol), QHeaderView::Stretch);
+            QTRY_COMPARE_WITH_TIMEOUT(shownWidth(), w.resultView()->viewport()->width(), 2000);
+            w.columnAction(ResultModel::PathCol)->setChecked(true);
+            QCOMPARE(h->sectionResizeMode(ResultModel::PathCol), QHeaderView::Stretch);
+            QCOMPARE(h->sectionResizeMode(ResultModel::NameCol), QHeaderView::Interactive);
+            QCOMPARE(h->sectionSize(ResultModel::NameCol), 300);
+            w.columnAction(ResultModel::ExtCol)->setChecked(false);
+
+            // Search button and status bar.
+            w.searchButtonAction()->setChecked(true);
+            QVERIFY(w.searchButton()->isVisible());
+            w.statusBarAction()->setChecked(false);
+            QVERIFY(!w.statusBar()->isVisible());
+            w.setResultFilter(QStringLiteral("pictures"));
+            QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 1, 5000);
+            w.close();
+        }
+        // The next window comes back the same.
+        MainWindow w(&m);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QVERIFY(!w.statusBar()->isVisible());
+        QVERIFY(!w.statusBarAction()->isChecked());
+        QVERIFY(w.searchButton()->isVisible());
+        QCOMPARE(w.resultFilter(), QStringLiteral("pictures"));
+        QTRY_COMPARE_WITH_TIMEOUT(w.model()->rowCount(), 1, 5000);
+        QCOMPARE(w.model()->name(0), QStringLiteral("picture.png"));
+        QHeaderView *h = w.resultView()->horizontalHeader();
+        QVERIFY(!h->isSectionHidden(ResultModel::TypeCol));
+        QVERIFY(h->isSectionHidden(ResultModel::ExtCol));
+        QVERIFY(w.columnAction(ResultModel::TypeCol)->isChecked());
+        QVERIFY(!w.columnAction(ResultModel::ExtCol)->isChecked());
+        QCOMPARE(h->sectionResizeMode(ResultModel::PathCol), QHeaderView::Stretch);
+        QCOMPARE(w.model()->sortKey(), SortKey::Type); // the Extension sort from before
+        w.close();
     }
 
     void typeSortAndUpdate()
